@@ -1,2 +1,47 @@
-# var-browser-cn
-var browser 中文版 - VaM BepInEx 插件（当前 0.18.22）
+# var browser 中文版
+
+VaM（Virt-A-Mate）的 BepInEx 插件，在游戏内浏览与安装 `.var` 包、加载场景/预设、管理 Hub 下载与缺失依赖。
+
+本仓库是对上游 [sFisherE/var_browser](https://github.com/sFisherE/var_browser) `v0.15` 的持续维护分支，当前版本 **0.18.22**，面向中文用户。
+
+## 安装
+
+1. 关闭 VaM。
+2. 把 `release/v0.18.22/BepInEx` 与 `release/v0.18.22/Custom` 覆盖到 VaM 根目录；已装过旧版的，只覆盖 `BepInEx/plugins/var_browser.dll` 即可。
+3. 启动游戏，按 `Ctrl+Shift+V` 打开主窗口。
+
+## 0.18.22 改了什么
+
+- **Hub 缩略图**：最多 3 个请求并发下载（原来整条队列一次只推进一张，一页 20 张封面约 30 秒才陆续出图）；每个请求 15 秒超时，超时/断连自动重试 2 次；同一封面不再重复入队。
+- **Hub 详情页**：按“返回”统一回到 Hub 列表。原来栈里还有别的详情时会跳到“栈中下一个”资源，从“下载中”返回时就会落到另一个资源的详情页。
+- 其余改动见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 仓库结构
+
+| 路径 | 内容 |
+|---|---|
+| `release/v0.18.22/` | 发布包（dll、I18N 语言包、README、CHANGELOG） |
+| `src/` | 插件源码（C#），基于上游 v0.15 |
+| `build/compile.rsp` | Roslyn 编译响应文件（需本机 VaM 的 Managed 程序集） |
+| `tools/` | 构建/语法检查脚本；`tools/csc` 未随仓库提供，见 `tools/fetch-roslyn.sh` |
+
+## 构建
+
+本项目不包含 VaM 的闭源程序集（`Assembly-CSharp.dll`、UnityEngine 模块等）。完整编译需要：
+
+1. 本机安装 VaM；
+2. 按实际路径修改 `build/compile.rsp` 里的 `/r:` 引用与 `/out:` 输出；
+3. 准备 Roslyn 编译器（`tools/fetch-roslyn.sh` 或自备 `csc.dll`）：
+
+```
+dotnet <path-to-csc.dll> @build/compile.rsp
+```
+
+## 已知限制
+
+- 包全部放进 `AddonPackages` 时，VaM 启动扫描与场景加载会明显变慢。后续版本计划引入「工作集 / 按需挂载」，让 `AddonPackages` 只保留本次要玩的包。
+- 部分功能依赖 VaM 内部方法签名，VaM 大版本更新时可能降级为「部分功能不可用」（窗口标题下会提示）。
+
+## 许可
+
+GPL-3.0，继承上游。二进制与对应源码在同一仓库分发。

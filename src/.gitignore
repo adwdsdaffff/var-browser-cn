@@ -1,0 +1,14 @@
+# 构建产物
+/obj/
+/bin/
+build/
+*.dll
+*.pdb
+*.nupkg
+
+# 本地下载的 Roslyn（由 tools/fetch-roslyn.sh 生成）
+tools/csc/
+
+# 编辑器
+.vs/
+*.user

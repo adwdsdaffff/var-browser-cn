@@ -1,0 +1,1051 @@
+using BepInEx;
+using HarmonyLib;
+using ICSharpCode.SharpZipLib.Zip;
+using Prime31.MessageKit;
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using UnityEngine.UI;
+namespace var_browser
+{
+    //插件描述特性 分别为 插件ID 插件名字 插件版本(必须为数字)
+    [BepInPlugin("vam_var_browser", "var_browser", "0.18.21")]
+    public partial class VamHookPlugin : BaseUnityPlugin //继承BaseUnityPlugin
+    {
+        private KeyUtil UIKey;
+        private KeyUtil CustomSceneKey;
+        private KeyUtil CategorySceneKey;
+        private Vector2 UIPosition;
+        private bool MiniMode;
+        float m_UIScale = 1;
+        Rect m_Rect = new Rect(0, 0, 160, 50);
+
+        public static VamHookPlugin singleton;
+
+        static string cacheDir;
+        public static string GetCacheDir()
+        {
+            if (string.IsNullOrEmpty(cacheDir))
+            {
+                cacheDir = GetCacheRoot() + "/var_browser_cache";
+                if (!Directory.Exists(cacheDir))
+                {
+                    Directory.CreateDirectory(cacheDir);
+                }
+            }
+            return cacheDir;
+        }
+        // P0: issue #8，缓存根目录可配置；默认沿用 VaM 自己的缓存目录
+        static string GetCacheRoot()
+        {
+            var setting = Settings.Instance.isVAMCacheDir;
+            if (setting != null && setting.Value)
+            {
+                return MVR.FileManagement.CacheManager.GetCacheDir();
+            }
+            return Directory.GetCurrentDirectory() + "/Cache";
+        }
+        static string abCacheDir;
+        public static string GetAssetBundleCacheDir()
+        {
+            if (string.IsNullOrEmpty(abCacheDir))
+            {
+                abCacheDir = GetCacheRoot() + "/var_browser_cache/ab";
+                if (!Directory.Exists(abCacheDir))
+                {
+                    Directory.CreateDirectory(abCacheDir);
+                }
+            }
+            return abCacheDir;
+        }
+        void Awake()
+        {
+            singleton = this;
+
+            Settings.Init(this.Config);
+            UiText.Init(Settings.Instance.Language.Value);
+            LogUtil.Verbose = Settings.Instance.VerboseLog.Value;
+            // v0.17: 标签频次统计要在建 UI 之前读进来，否则第一次弹出的未知标签下拉框是空的
+            TagRegistry.Load();
+            UIKey = KeyUtil.Parse(Settings.Instance.UIKey.Value);
+            CustomSceneKey = KeyUtil.Parse(Settings.Instance.CustomSceneKey.Value);
+            CategorySceneKey = KeyUtil.Parse(Settings.Instance.CategorySceneKey.Value);
+            m_UIScale = Settings.Instance.UIScale.Value;
+            UIPosition = Settings.Instance.UIPosition.Value;
+            MiniMode = Settings.Instance.MiniMode.Value;
+
+            m_Rect = new Rect(UIPosition.x, UIPosition.y, 160, 50);
+            if (MiniMode)
+            {
+                m_Rect.height = 50;
+            }
+            ClampSettings();
+            ZipConstants.DefaultCodePage = Settings.Instance.CodePage.Value;
+
+
+            this.Config.SaveOnConfigSet = false;
+            Debug.Log("var browser hook start");
+            var harmony = new Harmony("var_browser_hook");
+            // P2: 补丁目标被 VaM 升级改名时，绝不能让整个插件在 Awake 里抛异常——
+            // 那样连 UI 都出不来，用户只会看到"插件消失了"。逐个装、逐个兜底，
+            // 失败的只禁用对应功能，并把名字记进 UnavailableFeatures 供 UI 提示。
+            //这里原本还有一次无参 PatchAll()。它会扫整个程序集去找 [HarmonyPatch]，
+            //而下面几行已经逐个类型装了；无参那次找不到任何补丁，只会在日志里
+            //留下 HarmonyX 的 "Could not find any valid Harmony patches" 噪音。
+            SafePatch(harmony, "AtomHook", () => harmony.PatchAll(typeof(AtomHook)));
+            SafePatch(harmony, "HubResourcePackageHook", () => harmony.PatchAll(typeof(HubResourcePackageHook)));
+            SafePatch(harmony, "SuperControllerHook", () => harmony.PatchAll(typeof(SuperControllerHook)));
+            SafePatch(harmony, "PatchAssetLoader", () => harmony.PatchAll(typeof(PatchAssetLoader)));
+
+            //装完统计一下实际挂上的方法数。这个数字是判断“补丁到底有没有生效”的唯一直接证据：
+            //如果为 0，说明 Harmony 的补丁特性与运行时的 Harmony 程序集对不上，
+            //此时 PluginsAlwaysEnabled / 缩略图缓存这些依赖 hook 的功能都是哑的。
+            int patchedCount = 0;
+            try
+            {
+                foreach (MethodBase patchedMethod in harmony.GetPatchedMethods())
+                {
+                    patchedCount++;
+                }
+            }
+            catch (Exception ex)
+            {
+                LogUtil.LogWarning("[var browser] could not enumerate patched methods: " + ex.Message);
+            }
+            if (patchedCount == 0)
+            {
+                LogUtil.LogError("[var browser] no harmony patches were applied - hook based features are inactive");
+            }
+            else
+            {
+                LogUtil.Log("[var browser] harmony patches applied: " + patchedCount);
+            }
+        }
+        /// <summary>装载失败的补丁组名，UI 据此提示"部分功能不可用"。</summary>
+        public static readonly List<string> UnavailableFeatures = new List<string>();
+
+        static void SafePatch(Harmony harmony, string label, Action action)
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception ex)
+            {
+                UnavailableFeatures.Add(label);
+                LogUtil.LogError("[var browser] patch group '" + label + "' failed to apply, feature disabled: " + ex.Message);
+            }
+        }
+
+        // P2: 配置项来自用户手改的 cfg，越界值会让下游直接崩或者跑出荒谬结果
+        // （比如 MaxTextureSize 设成 0 会让 GetResizedSize 死循环），这里统一收口。
+        static void ClampSettings()
+        {
+            Settings s = Settings.Instance;
+            int codePage = s.CodePage.Value;
+            if (codePage != 0 && codePage != 936 && codePage != 932 && codePage != 949 && codePage != 950)
+            {
+                LogUtil.LogWarning("[var browser] CodePage " + codePage + " is not supported, falling back to 0. Chinese users should set 936.");
+                s.CodePage.Value = 0;
+            }
+            int thumb = s.ThumbnailSize.Value;
+            if (thumb < 64) { s.ThumbnailSize.Value = 64; }
+            else if (thumb > 1024) { s.ThumbnailSize.Value = 1024; }
+            int maxTex = s.MaxTextureSize.Value;
+            if (maxTex < 64) { s.MaxTextureSize.Value = 64; }
+            else if (maxTex > 4096) { s.MaxTextureSize.Value = 4096; }
+            float scale = s.UIScale.Value;
+            if (scale < 0.5f) { s.UIScale.Value = 0.5f; }
+            else if (scale > 3f) { s.UIScale.Value = 3f; }
+            int concurrency = s.DownloadConcurrency.Value;
+            if (concurrency < 1) { s.DownloadConcurrency.Value = 1; }
+            else if (concurrency > 4) { s.DownloadConcurrency.Value = 4; }
+            int scanMode = s.StartupScanMode.Value;
+            if (scanMode != 0 && scanMode != 1) { s.StartupScanMode.Value = 0; }
+            //界面语言只接受 auto/zh/en，写错就回落 auto
+            string language = Settings.Instance.Language.Value;
+            if (language != "auto" && language != "zh" && language != "en")
+            {
+                Settings.Instance.Language.Value = "auto";
+            }
+        }
+
+        void Start()
+        {
+            //this.gameObject.name = "var_browser";
+            var go = new GameObject("var_browser_messager");
+            var messager = go.AddComponent<Messager>();
+            messager.target = this.gameObject;
+            go.AddComponent<CustomAssetLoader>();
+
+            SceneManager.sceneLoaded -= OnSceneLoaded;
+            SceneManager.sceneLoaded += OnSceneLoaded;
+
+            if (!Directory.Exists("AllPackages"))
+            {
+                Directory.CreateDirectory("AllPackages");
+            }
+            MVR.FileManagement.FileManager.RegisterInternalSecureWritePath("AllPackages");
+
+
+        }
+		/// <summary>
+		/// v0.17: P1 修好了纹理缓存 meta 的文件名（.vamcachemeta → .vamcache.meta），
+		/// 旧名字的残留文件从此再也不会被读到，扫一遍删掉。放协程里跑，不占启动那一帧。
+		/// </summary>
+		IEnumerator CleanupLegacyTextureMeta()
+		{
+			yield return null;
+			int removed = 0;
+			try
+			{
+				string dir = MVR.FileManagement.CacheManager.GetTextureCacheDir();
+				if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+				{
+					string[] files = Directory.GetFiles(dir, "*.vamcachemeta", SearchOption.TopDirectoryOnly);
+					for (int i = 0; i < files.Length; i++)
+					{
+						try { File.Delete(files[i]); removed++; }
+						catch (Exception) { }
+					}
+				}
+			}
+			catch (Exception ex)
+			{
+				LogUtil.LogWarning("[var browser] legacy texture meta cleanup failed: " + ex.Message);
+			}
+			if (removed > 0)
+			{
+				LogUtil.Log("[var browser] removed " + removed + " legacy texture meta files");
+			}
+		}
+        void OnDestroy()
+        {
+            TagRegistry.Save();//标签频次只在内存里累加，退出时落盘
+            Settings.Instance.UIPosition.Value = new Vector2((int)m_Rect.x, (int)m_Rect.y);
+            Settings.Instance.MiniMode.Value = MiniMode;
+
+            this.Config.Save();
+        }
+        //硬重启会进来
+        void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            LogUtil.LogWarning("OnSceneLoaded " + scene.name + " " + mode.ToString());
+            if (mode == LoadSceneMode.Single)
+            {
+                m_Inited = false;
+                m_FileManagerInited = false;
+                m_UIInited = false;
+                m_HubSettled = false;
+                m_UIStartDelay = 0;
+                m_UIRetry = 0;
+                m_HubRetry = 0;
+            }
+        }
+        void OnEnable()
+        {
+            MessageKit<string>.addObserver(MessageDef.UpdateLoading, OnPrograss);
+            MessageKit.addObserver(MessageDef.DeactivateWorldUI, OnDeactivateWorldUI);
+            MessageKit.addObserver(MessageDef.FileManagerInit, OnFileManagerInit);
+
+        }
+        void OnDisable()
+        {
+            MessageKit<string>.removeObserver(MessageDef.UpdateLoading, OnPrograss);
+            MessageKit.removeObserver(MessageDef.DeactivateWorldUI, OnDeactivateWorldUI);
+            MessageKit.removeObserver(MessageDef.FileManagerInit, OnFileManagerInit);
+        }
+        void OnFileManagerInit()
+        {
+
+        }
+
+        string prograssText = "";
+        void OnPrograss(string text)
+        {
+            prograssText = text;
+        }
+        void OnDeactivateWorldUI()
+        {
+            if (m_FileBrowser != null)
+            {
+                m_FileBrowser.Hide();
+            }
+            if (m_HubBrowse != null)
+            {
+                m_HubBrowse.Hide();
+            }
+        }
+        static bool m_Show = true;//liu修改 改成静态外部消息方法调用
+        void Update()
+        {
+            if (UIKey.TestKeyDown())
+            {
+                m_Show = !m_Show;
+            }
+            //快捷键
+            if (m_Inited && m_FileBrowser != null)
+            {
+                if (CustomSceneKey.TestKeyDown())
+                {
+                    //自定义的不需要安装
+                    m_FileBrowser.onlyInstalled = false;
+                    ShowFileBrowser("Custom Scene", "json", "Saves/scene", true);
+                }
+                if (CategorySceneKey.TestKeyDown())
+                {
+                    ShowFileBrowser("Category Scene", "json", "Saves/scene");
+                }
+            }
+
+            if (!m_Inited)
+            {
+                //if (MVR.Hub.HubBrowse.singleton != null)
+                {
+                    Init();
+                    m_Inited = true;
+                }
+            }
+            if (!m_UIInited || !m_HubSettled)
+            {
+                TryCreateUI();
+            }
+        }
+
+
+        bool AutoInstalled = false;
+        //进入游戏先处理一下autoinstall的包
+        void TryAutoInstall()
+        {
+            if (AutoInstalled) return;
+            bool flag = false;
+            AutoInstalled = true;
+            foreach (var item in FileEntry.AutoInstallLookup)
+            {
+                var pkg = FileManager.GetPackage(item);
+                if (pkg != null)
+                {
+                    bool dirty = pkg.InstallSelf();
+                    if (dirty) flag = true;
+                }
+            }
+            if (flag)
+            {
+                MVR.FileManagement.FileManager.Refresh();
+                var_browser.FileManager.Refresh();
+            }
+        }
+
+        bool m_Inited = false;
+        bool m_UIInited = false;
+        void Init()
+        {
+            m_Inited = true;
+
+            if (m_FileManager == null)
+            {
+                var child = Tools.AddChild(this.gameObject);
+                m_FileManager = child.AddComponent<FileManager>();
+                child.AddComponent<var_browser.CustomImageLoaderThreaded>();
+                child.AddComponent<var_browser.ImageLoadingMgr>();
+                FileManager.RegisterRefreshHandler(() =>
+                {
+                    m_FileManagerInited = true;
+                    TryAutoInstall();
+                    VarPackageMgr.singleton.Refresh();
+                });
+            }
+
+			// v0.17: 清掉 v1 布局的遗留缓存（per-package json + 旧索引），
+			// 它们已经没有任何读取方，实测占 67MB / 5870 个文件。失败不影响启动。
+			//A3: 这些一次性动作没必要每次切场景都做
+			if (!s_LegacyCacheCleanupDone)
+			{
+				s_LegacyCacheCleanupDone = true;
+				int removedCacheFiles = CachePaths.CleanupLegacyPackageCache();
+				if (removedCacheFiles > 0)
+				{
+					LogUtil.Log("[var browser] removed " + removedCacheFiles + " legacy package cache files");
+				}
+			}
+			// 把登记表里的高频标签补进 TagFilter，供"未知标签"过滤判断使用
+			TagRegistry.SyncToTagFilter();
+
+			//CreateHubBrowse();
+			//CreateFileBrowser();
+			VarPackageMgr.singleton.Init();
+
+			//A3: 包集合没变就跳过全量扫描。切场景会重跑 Init，
+			//而多数时候用户只是换了个场景，包目录一个文件都没动。
+			//额外要求 s_InstalledCount > 0，避免 FileManager 被销毁后列表为空还跳过扫描。
+			string fingerprint = ComputePackageFingerprint();
+			if (fingerprint != null && fingerprint == s_LastPackageFingerprint && FileManager.s_InstalledCount > 0)
+			{
+				LogUtil.LogVerbose("[var browser] package set unchanged, skip full refresh");
+			}
+			else
+			{
+				s_LastPackageFingerprint = fingerprint;
+				// P1: 快速启动模式下第一次扫描只加载已有缓存的包（StartupScanMode=1）。
+				// 之后的刷新都不带这个标志，会把剩下的一次性补全。
+				FileManager.Refresh(true, false, false, Settings.Instance.StartupScanMode.Value == 1);
+			}
+			StartCoroutine(CleanupLegacyTextureMeta());
+        }
+        static bool s_LegacyCacheCleanupDone;
+        static string s_LastPackageFingerprint;
+
+        //A3: 用「.var 数量 + 两个根目录的 mtime」代表包集合是否变化。
+        //只读两次目录 mtime 和一次递归计数，比全量扫描便宜两个数量级。
+        static string ComputePackageFingerprint()
+        {
+            try
+            {
+                string cwd = Directory.GetCurrentDirectory();
+                string[] dirs = new string[] { "AddonPackages", "AllPackages" };
+                int count = 0;
+                long ticks = 0;
+                for (int i = 0; i < dirs.Length; i++)
+                {
+                    string dir = Path.Combine(cwd, dirs[i]);
+                    if (!Directory.Exists(dir)) continue;
+                    count += Directory.GetFiles(dir, "*.var", SearchOption.AllDirectories).Length;
+                    ticks += Directory.GetLastWriteTime(dir).Ticks;
+                }
+                return count.ToString() + ":" + ticks.ToString();
+            }
+            catch (Exception ex)
+            {
+                LogUtil.LogWarning("[var browser] package fingerprint failed: " + ex.Message);
+                return null;
+            }
+        }
+
+        bool TryCreateFileBrowser()
+        {
+            if (m_FileBrowser != null) return true;
+            GameObject newgo = null;
+            try
+            {
+                var go = SuperController.singleton.fileBrowserWorldUI.gameObject;
+                if (go == null || go.transform.parent == null) return false;
+
+                newgo = Instantiate(go);
+                newgo.transform.SetParent(go.transform.parent, false);
+                newgo.SetActive(true);
+
+                var browser = newgo.GetComponent<uFileBrowser.FileBrowser>();
+                if (browser == null)
+                {
+                    throw new Exception("fileBrowserWorldUI has no uFileBrowser.FileBrowser component");
+                }
+                m_FileBrowser = newgo.AddComponent<FileBrowser>();
+                m_FileBrowser.InitUI(browser);
+                Component.DestroyImmediate(browser);
+
+                PoolManager mgr = newgo.AddComponent<PoolManager>();
+                mgr.root = m_FileBrowser.fileContent;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (m_UIRetry < 3) LogUtil.LogError("[var browser] create file browser failed: " + ex.Message);
+                m_FileBrowser = null;
+                if (newgo != null) DestroyImmediate(newgo);
+                return false;
+            }
+        }
+
+        // A: 界面创建不再等扫描完成。原来 m_FileManagerInited 只在扫描结束时置位，
+        // 导致开局十几秒里既没有主窗口也没有 Hub 面板。现在只等场景预制体就绪，
+        // 列表可以先显示已扫到的部分；扫描结束时 FileManager.lastPackageRefreshTime
+        // 会更新，FileBrowser 自己就会重建一次列表，不需要额外通知。
+        int m_UIStartDelay;
+        int m_UIRetry;
+        int m_HubRetry;
+        bool m_HubSettled;
+
+        void TryCreateUI()
+        {
+            // 先把界面创建推迟两帧，避免和 Init 里启动的扫描挤在同一帧
+            if (m_UIStartDelay < 2)
+            {
+                m_UIStartDelay++;
+                return;
+            }
+
+            if (!m_UIInited)
+            {
+                if (SuperController.singleton == null || SuperController.singleton.fileBrowserWorldUI == null)
+                {
+                    return; // 场景还没准备好，下一帧再看
+                }
+                if (!TryCreateFileBrowser())
+                {
+                    m_UIRetry++;
+                    if (m_UIRetry == 1)
+                    {
+                        LogUtil.LogWarning("[var browser] file browser UI not ready, will retry");
+                    }
+                    if (m_UIRetry >= 600)
+                    {
+                        LogUtil.LogError("[var browser] give up creating file browser UI after 600 attempts");
+                        m_UIInited = true; // 停止每帧重试
+                    }
+                    return;
+                }
+                m_UIInited = true;
+                LogUtil.Log("[var browser] file browser UI created at " + Time.realtimeSinceStartup.ToString("0.00") + "s (package scan still running)");
+            }
+
+            if (!m_HubSettled)
+            {
+                if (MVR.Hub.HubBrowse.singleton == null)
+                {
+                    m_HubRetry++;
+                    if (m_HubRetry >= 600)
+                    {
+                        m_HubSettled = true;
+                        LogUtil.Log("[var browser] hub prefabs unavailable, hub panel disabled for this scene");
+                    }
+                    return;
+                }
+                // HubBrowsePanel 可能比 singleton 晚一帧出现；Tools.GetChild 是全场景 BFS，
+                // 不便宜，所以 15 帧才探一次，最多探 40 次（约 10 秒）。
+                if (Time.frameCount % 15 != 0) return;
+                if (TryCreateHubBrowse())
+                {
+                    m_HubSettled = true;
+                }
+                else
+                {
+                    m_HubRetry++;
+                    if (m_HubRetry >= 40)
+                    {
+                        m_HubSettled = true;
+                        LogUtil.LogError("[var browser] give up creating hub panel after 40 attempts");
+                    }
+                }
+            }
+        }
+
+        bool TryCreateHubBrowse()
+        {
+            if (m_HubBrowse != null) return true;
+            try
+            {
+                if (SuperController.singleton == null) return false;
+                Transform panel = Tools.GetChild(SuperController.singleton.transform, "HubBrowsePanel");
+                if (panel == null) return false; // Hub 面板还没建好，下一帧再来
+                CreateHubBrowse();
+                return m_HubBrowse != null;
+            }
+            catch (Exception ex)
+            {
+                if (m_HubRetry < 3) LogUtil.LogError("[var browser] create hub panel failed: " + ex.Message);
+                if (m_HubBrowse != null)
+                {
+                    Destroy(m_HubBrowse.gameObject);
+                    m_HubBrowse = null;
+                }
+                return false;
+            }
+        }
+
+        bool m_FileManagerInited = false;
+        HubBrowse m_HubBrowse;
+        FileManager m_FileManager;
+        FileBrowser m_FileBrowser;
+	
+        void CreateHubBrowse()
+        {
+            LogUtil.LogWarning("var browser CreateHubBrowse");
+            if (m_HubBrowse == null)
+            {
+
+                var child = Tools.AddChild(this.gameObject);
+                child.name = "VarBrowser_HubBrowse";
+                m_HubBrowse = child.AddComponent<HubBrowse>();
+
+                {
+                    RectTransform newInst = GameObject.Instantiate(MVR.Hub.HubBrowse.singleton.itemPrefab);
+                    var ui = newInst.GetComponent<MVR.Hub.HubResourceItemUI>();
+                    var newCmp = newInst.gameObject.AddComponent<HubResourceItemUI>();
+                    newCmp.Init(ui);
+                    Component.DestroyImmediate(ui);
+
+                    m_HubBrowse.itemPrefab = newInst;
+                }
+
+                {
+                    RectTransform newInst = GameObject.Instantiate(MVR.Hub.HubBrowse.singleton.resourceDetailPrefab);
+                    var ui = newInst.GetComponent<MVR.Hub.HubResourceItemDetailUI>();
+                    var newCmp = newInst.gameObject.AddComponent<HubResourceItemDetailUI>();
+                    newCmp.Init(ui);
+                    Component.DestroyImmediate(ui);
+
+                    m_HubBrowse.resourceDetailPrefab = newInst;
+                }
+
+                {
+                    RectTransform newInst = GameObject.Instantiate(MVR.Hub.HubBrowse.singleton.packageDownloadPrefab);
+                    var ui = newInst.GetComponent<MVR.Hub.HubResourcePackageUI>();
+                    var newCmp = newInst.gameObject.AddComponent<HubResourcePackageUI>();
+                    newCmp.Init(ui);
+                    Component.DestroyImmediate(ui);
+
+                    m_HubBrowse.packageDownloadPrefab = newInst;
+                }
+                {
+                    RectTransform newInst = GameObject.Instantiate(MVR.Hub.HubBrowse.singleton.creatorSupportButtonPrefab);
+                    var ui = newInst.GetComponent<MVR.Hub.HubResourceCreatorSupportUI>();
+                    var newCmp = newInst.gameObject.AddComponent<HubResourceCreatorSupportUI>();
+                    newCmp.Init(ui);
+                    Component.DestroyImmediate(ui);
+                    m_HubBrowse.creatorSupportButtonPrefab = newInst;
+                }
+            }
+
+            Transform tf = Tools.GetChild(SuperController.singleton.transform, "HubBrowsePanel");
+
+            GameObject newgo = Instantiate(tf.gameObject);
+            newgo.transform.SetParent(tf.parent, false);
+
+            newgo.SetActive(true);
+
+            m_HubBrowse.SetUI(newgo.transform);
+            m_HubBrowse.InitUI();
+            m_HubBrowse.HubEnabled = true;
+            m_HubBrowse.WebBrowserEnabled = true;
+            //关闭按钮
+
+            var close = Tools.GetChild(newgo.transform, "CloseButton");
+            if (close != null)
+            {
+                var closeButton = close.GetComponent<Button>();
+                //var closeButton = newgo.transform.Find("LeftBar/CloseButton").GetComponent<Button>();
+                closeButton.onClick.RemoveAllListeners();
+                closeButton.onClick.AddListener(() =>
+                {
+                    m_HubBrowse.Hide();
+                });
+            }
+            //不显示包管理器
+            var openPackageButton = Tools.GetChild(newgo.transform, "OpenPackageManager");
+            //var openPackageButton = newgo.transform.Find("LeftBar/OpenPackageManager").GetComponent<Button>();
+            if (openPackageButton != null)
+                openPackageButton.gameObject.SetActive(false);
+            else
+            {
+                LogUtil.LogError("HubBrowse no OpenPackageManager");
+            }
+            newgo.SetActive(false);
+        }
+		//v0.17(#10-2): 浏览器/Hub 面板打开时先把它背后那层"欢迎/开始界面"收起来，
+		//否则两个窗口叠在一起，点选资源时容易误点到背后的按钮。关面板时再放回去。
+		static readonly List<GameObject> m_HiddenStartScreen = new List<GameObject>();
+		static bool m_StartScreenScanned;
+
+		public static void HideStartScreenUI()
+		{
+			try
+			{
+				GameObject[] roots = SceneManager.GetActiveScene().GetRootGameObjects();
+				for (int i = 0; i < roots.Length; i++)
+				{
+					GameObject go = roots[i];
+					if (go == null || !go.activeSelf) continue;
+					string name = go.name.ToLowerInvariant();
+					if (name.Contains("startscreen") || name.Contains("welcome"))
+					{
+						go.SetActive(false);
+						m_HiddenStartScreen.Add(go);
+					}
+				}
+				if (!m_StartScreenScanned)
+				{
+					m_StartScreenScanned = true;
+					if (m_HiddenStartScreen.Count == 0)
+					{
+						//没命中就把它列出来（只在详细日志下打），方便后续按真实名字补规则
+						var names = new List<string>();
+						for (int j = 0; j < roots.Length; j++)
+						{
+							if (roots[j] != null) names.Add(roots[j].name);
+						}
+						LogUtil.LogVerbose("[var browser] no start screen object matched; roots: " + string.Join(", ", names.ToArray()));
+					}
+				}
+			}
+			catch (Exception ex)
+			{
+				LogUtil.LogWarning("[var browser] hide start screen failed: " + ex.Message);
+			}
+		}
+
+		public static void RestoreStartScreenUI()
+		{
+			for (int i = 0; i < m_HiddenStartScreen.Count; i++)
+			{
+				GameObject go = m_HiddenStartScreen[i];
+				if (go != null) go.SetActive(true);
+			}
+			m_HiddenStartScreen.Clear();
+		}
+
+        private void DragWnd(int windowsid)
+        {
+            GUI.DragWindow(new Rect(0, 0, m_Rect.width, 20));
+
+            GUILayout.BeginHorizontal();
+            //v0.17(#10-3): 缩放控件挪到最左边并固定宽度。
+            //原来是 [状态文本][+][-]，包数或进度一变长就把 +/- 顶开，
+            //用户看到的"缩放+- 前面数字错位"就是这个。文本改到后面，长了自然右移。
+            if (GUILayout.Button("+", GUILayout.Width(20)))
+            {
+                if (MiniMode)
+                {
+                    m_UIScale = 1;
+                    MiniMode = false;
+                    //m_Rect.height = 450;
+                }
+                else
+                {
+                    m_UIScale += 0.2f;
+                }
+                Settings.Instance.UIScale.Value = m_UIScale;
+                RestrcitUIRect();
+            }
+            //固定宽度显示当前倍率，避免浮点累积导致显示跳变
+            GUILayout.Label(string.Format("{0:0.0}x", m_UIScale), GUILayout.Width(40));
+            if (GUILayout.Button("-", GUILayout.Width(20)))
+            {
+                m_UIScale -= 0.2f;
+                if (m_UIScale < 1)
+                {
+                    MiniMode = true;
+                    m_Rect.height = 50;
+                }
+                m_UIScale = Mathf.Max(m_UIScale, 1);
+
+                Settings.Instance.UIScale.Value = m_UIScale;
+            }
+            GUILayout.Label(string.Format("<color=#00FF00><b>{0}</b></color> {1}", FileManager.s_InstalledCount, prograssText));
+            GUILayout.EndHorizontal();
+            //工程侧: 补丁降级后把受影响的功能列出来，避免用户以为功能坏了却查不到原因
+            if (!MiniMode && UnavailableFeatures != null && UnavailableFeatures.Count > 0)
+            {
+                GUILayout.Label(string.Format(UiText.T("<color=#FFAA00>Some features unavailable: {0} (see BepInEx log)</color>", "<color=#FFAA00>部分功能不可用: {0}（详见 BepInEx 日志）</color>"), string.Join(", ", UnavailableFeatures.ToArray())));
+            }
+            if (MiniMode)
+            {
+                GUILayout.BeginHorizontal();
+                GUI.enabled = m_FileBrowser != null;
+                if (GUILayout.Button(UiText.T("1.Scene", "1.场景")))
+                {
+                    //自定义的不需要安装
+                    m_FileBrowser.onlyInstalled = false;
+                    ShowFileBrowser("Custom Scene", "json", "Saves/scene", true);
+                }
+                if (GUILayout.Button(UiText.T("2.Scene", "2.场景")))
+                {
+                    ShowFileBrowser("Category Scene", "json", "Saves/scene");
+                }
+                GUILayout.EndHorizontal();
+
+                return;
+            }
+
+            GUILayout.Label(string.Format(UiText.T("Show/Hide:{0}", "显示/隐藏:{0}"), UIKey.keyPattern));
+            // A: 界面已出但扫描还在跑时给一句提示，按钮要等扫描完成才显示
+            if (m_UIInited && !m_FileManagerInited)
+            {
+                GUILayout.Label(UiText.T("Scanning packages...", "正在扫描包…"));
+            }
+
+            if (m_FileManagerInited && m_UIInited)
+            {
+                if (m_FileBrowser != null && m_FileBrowser.window.activeSelf)
+                    GUI.enabled = false;
+
+                {
+                    GUILayout.BeginHorizontal();
+                    if (GUILayout.Button(UiText.T("Refresh", "刷新")))
+                    {
+                        Refresh();
+                    }
+                    if (GUILayout.Button(UiText.T("GC", "清理内存")))
+                    {
+                        //MethodInfo onDestroyMethod = typeof(ImageLoaderThreaded).GetMethod("OnDestroy", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        //onDestroyMethod.Invoke(ImageLoaderThreaded.singleton, new object[0] { });
+                        //CustomImageLoaderThreaded.singleton.OnDestroy();
+                        DAZMorphMgr.singleton.cache.Clear();
+                        ImageLoadingMgr.singleton.ClearCache();
+
+                        GC.Collect();
+                        Resources.UnloadUnusedAssets();
+                    }
+                    GUILayout.EndHorizontal();
+                    Settings.Instance.ReduceTextureSize.Value = GUILayout.Toggle(Settings.Instance.ReduceTextureSize.Value, UiText.T("Reduce Texture Size", "缩小纹理尺寸"));
+
+                    //if (GUILayout.Button("HeapDump"))
+                    //{
+                    //    //UnityHeapDump.Create();
+                    //    new UnityHeapCrawler.HeapSnapshotCollector().Start();
+                    //}
+                    if (GUILayout.Button(UiText.T("Remove Invalid Vars", "清理无效包")))
+                    {
+                        RemoveInvalidVars();
+                    }
+                    Color color = GUI.contentColor;
+                    GUI.contentColor = Color.red;
+                    if (GUILayout.Button(UiText.T("Remove Old Version", "清理旧版本")))
+                    {
+                        RemoveOldVersion();
+                    }
+                    GUI.contentColor = color;
+
+                    if (GUILayout.Button(UiText.T("Uninstall All", "全部卸载")))
+                    {
+                        UninstallAll();
+                    }
+                    if (GUILayout.Button(UiText.T("Hub Browse", "Hub 浏览")))
+                    {
+                        OpenHubBrowse();
+                    }
+                }
+                GUI.enabled = true;
+
+                GUILayout.Label(UiText.T("Custom", "自定义"));
+                if (GUILayout.Button(string.Format(UiText.T("Scene({0})", "场景({0})"), CustomSceneKey.keyPattern, GUILayout.MaxWidth(150))))
+                {
+                    OpenCustomScene();
+                }
+                if (GUILayout.Button(UiText.T("Saved Person", "已存人物")))
+                {
+                    OpenCustomSavedPerson();
+                }
+                if (GUILayout.Button(UiText.T("Person Preset", "人物预设")))
+                {
+                    OpenPersonPreset();
+                }
+                GUILayout.Label(UiText.T("Category", "分类"));
+                if (GUILayout.Button(string.Format(UiText.T("Scene({0})", "场景({0})"), CategorySceneKey.keyPattern, GUILayout.MaxWidth(150))))
+                {
+                    OpenCategoryScene();
+                }
+                GUILayout.BeginHorizontal();
+
+                if (GUILayout.Button(UiText.T("Clothing", "服装"), GUILayout.Width(75)))
+                {
+                    OpenCategoryClothing();
+                }
+                if (GUILayout.Button(UiText.T("Hair", "头发"), GUILayout.Width(75)))
+                {
+                    OpenCategoryHair();
+                }
+                GUILayout.EndHorizontal();
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button(UiText.T("Pose", "姿势"), GUILayout.Width(75)))
+                {
+                    OpenCategoryPose();
+                }
+                GUILayout.Space(80);
+                GUILayout.EndHorizontal();
+                //GUILayout.Label("Plugin");
+                //if (GUILayout.Button("Plugin"))
+                //{
+                //    ShowFileBrowser("Select Plugins To Install", "cs", "Custom/Scripts",false, false);
+                //}
+                GUILayout.Label(UiText.T("Preset", "预设"));
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button(UiText.T("Person", "人物"), GUILayout.Width(75)))
+                {
+                    OpenPresetPerson();
+                }
+                if (GUILayout.Button(UiText.T("Clothing", "服装"), GUILayout.Width(75)))
+                {
+                    OpenPresetClothing();
+                }
+                GUILayout.EndHorizontal();
+
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button(UiText.T("Hair", "头发"), GUILayout.Width(75)))
+                {
+                    OpenPresetHair();
+                }
+                if (GUILayout.Button(UiText.T("Other", "其他"), GUILayout.Width(75)))
+                {
+                    OpenPresetOther();
+                }
+                GUILayout.EndHorizontal();
+
+                GUILayout.Label(UiText.T("Misc", "杂项"));
+                if (GUILayout.Button(UiText.T("AssetBundle", "资源包")))
+                {
+                    OpenMiscCUA();
+                }
+                if (GUILayout.Button(UiText.T("All", "全部")))
+                {
+                    OpenMiscAll();
+                }
+            }
+        }
+        void ShowFileBrowser(string title, string fileFormat, string path, bool inGame = false, bool selectOnClick = true)
+        {
+            SuperController.singleton.ActivateWorldUI();
+            //隐藏hub browse
+            m_HubBrowse.Hide();
+
+            m_FileBrowser.Hide();
+
+            m_FileBrowser.SetTextEntry(false);
+            m_FileBrowser.keepOpen = true;
+            m_FileBrowser.hideExtension = true;
+            m_FileBrowser.SetTitle("<color=green>" + title + "</color>");
+            m_FileBrowser.selectOnClick = selectOnClick;
+
+            m_FileBrowser.Show(fileFormat, path, LoadFromSceneWorldDialog, true, inGame);
+            HideStartScreenUI();
+
+            //刷新一下favorite和autoinstall的状态
+            MessageKit.post(MessageDef.FileManagerRefresh);
+        }
+        void OnGUI()
+        {
+            if (!m_Show)
+                return;
+            var pre = GUI.matrix;
+            GUI.matrix = Matrix4x4.TRS(new Vector3(0, 0, 0), Quaternion.identity, new Vector3(m_UIScale, m_UIScale, 1));
+            //v0.18: IMGUI 默认字体（Arial）没有中日韩字形，中文模式下会显示成方块。
+            //这里临时换上系统自带的中文字体，画完立刻还原，避免影响游戏自己的 IMGUI。
+            Font preFont = GUI.skin.font;
+            if (UiText.Chinese)
+            {
+                Font uiFont = GetUIFont();
+                if (uiFont != null)
+                {
+                    GUI.skin.font = uiFont;
+                }
+            }
+
+            if (m_Inited)
+            {
+                //if (m_IsMin)
+                //{
+                //    m_Rect = GUILayout.Window(0, m_Rect, DragWnd, "dragable area");
+                //}
+                //else
+                bool show = true;
+                //打开预览界面的时候不显示这个界面
+                if (m_FileBrowser != null && m_FileBrowser.window.activeSelf)
+                {
+                    show = false;
+                }
+                if (show)
+                {
+                    RestrcitUIRect();
+                    m_Rect = GUILayout.Window(0, m_Rect, DragWnd, UiText.T("dragable area", "var browser（可拖动）"));
+
+                }
+            }
+            else
+            {
+                //首次扫描期间界面还没建好，这里至少把进度显示出来，
+                //否则用户面对的就是一个静止的“正在启动”，不知道卡住了还是在干活
+                string waitText = string.IsNullOrEmpty(prograssText)
+                    ? UiText.T("var browser is starting...", "var browser 正在启动…")
+                    : string.Format(UiText.T("var browser is scanning packages {0}", "var browser 正在扫描包 {0}"), prograssText);
+                GUI.Box(new Rect(0, 0, 300, 30), waitText);
+            }
+
+            GUI.skin.font = preFont;
+            GUI.matrix = pre;
+        }
+
+        static Font m_UIFont;
+        static bool m_UIFontTried;
+
+        /// <summary>
+        /// 取一个含中文字形的系统字体。找不到就返回 null，退回默认字体（方块但仍可操作）。
+        /// 只在第一次调用时尝试，避免每帧都去枚举系统字体。
+        /// </summary>
+        static Font GetUIFont()
+        {
+            if (m_UIFontTried)
+            {
+                return m_UIFont;
+            }
+            m_UIFontTried = true;
+            string[] candidates = new string[] { "Microsoft YaHei UI", "Microsoft YaHei", "SimHei", "SimSun", "Arial Unicode MS" };
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                try
+                {
+                    Font font = Font.CreateDynamicFontFromOSFont(candidates[i], 14);
+                    if (font != null)
+                    {
+                        m_UIFont = font;
+                        LogUtil.LogVerbose("[var browser] using UI font: " + candidates[i]);
+                        return m_UIFont;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogUtil.LogVerbose("[var browser] font " + candidates[i] + " unavailable: " + ex.Message);
+                }
+            }
+            LogUtil.LogWarning("[var browser] no CJK font found, UI text may show as boxes");
+            return null;
+        }
+        void RestrcitUIRect()
+        {
+            m_Rect.x = Mathf.Max(0, m_Rect.x);
+            m_Rect.y = Mathf.Max(0, m_Rect.y);
+            if ((m_Rect.x + m_Rect.width) * m_UIScale > Screen.width)
+            {
+                m_Rect.x = Math.Max(0, ((float)Screen.width / m_UIScale) - m_Rect.width);
+            }
+            if ((m_Rect.y + m_Rect.height) * m_UIScale > Screen.height)
+            {
+                m_Rect.y = Math.Max(0, ((float)Screen.height / m_UIScale) - m_Rect.height);
+            }
+        }
+        //点击预览界面item之后的回调
+        protected void LoadFromSceneWorldDialog(string saveName)
+        {
+            LogUtil.LogWarning("LoadFromSceneWorldDialog " + saveName);
+
+            //Debug.Log("FileExists " + MVR.FileManagement.FileManager.FileExists(saveName));
+            //Debug.Log("onStartScene " + Traverse.Create(SuperController.singleton).Field("onStartScene").GetValue());
+            //Traverse.Create(SuperController.singleton).Method("LoadInternal", 
+            //    new Type[3] {typeof(string),typeof(bool),typeof(bool) }, 
+            //    new object[3] { saveName,false,false });
+
+            MethodInfo loadInternalMethod = typeof(SuperController).GetMethod("LoadInternal", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            loadInternalMethod.Invoke(SuperController.singleton, new object[3] { saveName, false, false });
+
+            //加载场景的时候把界面隐藏掉
+            if (m_FileBrowser != null)
+            {
+                m_FileBrowser.Hide();
+            }
+            if (m_HubBrowse != null)
+            {
+                m_HubBrowse.Hide();
+            }
+        }
+
+        MVRPluginManager m_MVRPluginManager;
+        public void InitDynamicPrefab()
+        {
+            m_MVRPluginManager = SuperController.singleton.transform.Find("ScenePluginManager").GetComponent<MVRPluginManager>();
+            //m_MVRPluginManager.configurableFilterablePopupPrefab
+
+        }
+    }
+}
