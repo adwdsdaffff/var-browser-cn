@@ -13,7 +13,7 @@ using UnityEngine.UI;
 namespace var_browser
 {
     //插件描述特性 分别为 插件ID 插件名字 插件版本(必须为数字)
-    [BepInPlugin("vam_var_browser", "var_browser", "0.18.25")]
+    [BepInPlugin("vam_var_browser", "var_browser", "0.18.26")]
     public partial class VamHookPlugin : BaseUnityPlugin //继承BaseUnityPlugin
     {
         private KeyUtil UIKey;
@@ -772,7 +772,7 @@ namespace var_browser
             //原来是 [状态文本][+][-]，包数或进度一变长就把 +/- 顶开，
             //用户看到的"缩放+- 前面数字错位"就是这个。文本改到后面，长了自然右移。
             //v0.18.25: 已经顶到“屏幕装得下的最大倍率”时禁用 +，免得点了没反应还不知道为什么
-            GUI.enabled = UIScale < MaxFittingScale() - 0.05f;
+            GUI.enabled = DisplayScale < MaxUserScale - 0.05f;
             if (GUILayout.Button("+", GUILayout.Width(20)))
             {
                 if (MiniMode)
@@ -784,8 +784,9 @@ namespace var_browser
                 else
                 {
                     //上限不再是写死的 3x，而是“当前窗口尺寸下屏幕能完整容下的最大倍率”：
-                    //再放大就必然要把窗口顶到屏幕外，没有意义
-                    float cap = MaxFittingScale();
+                    //再放大就必然要把窗口顶到屏幕外，没有意义。
+                    //v0.18.26: 这里比的是“相对默认大小”的用户倍率，不是绝对像素倍率
+                    float cap = MaxUserScale;
                     if (m_UIScale < cap)
                     {
                         m_UIScale = Mathf.Min(m_UIScale + 0.2f, cap);
@@ -796,11 +797,11 @@ namespace var_browser
             }
             GUI.enabled = true;
             //固定宽度显示当前倍率，避免浮点累积导致显示跳变；显示的是实际生效的倍率
-            GUILayout.Label(string.Format("{0:0.0}x", UIScale), GUILayout.Width(40));
+            GUILayout.Label(string.Format("{0:0.0}x", DisplayScale), GUILayout.Width(40));
             if (GUILayout.Button("-", GUILayout.Width(20)))
             {
                 //从“看得见的倍率”往下减：内容变多把倍率压过时，第一下也照样有反应
-                m_UIScale = UIScale - 0.2f;
+                m_UIScale = DisplayScale - 0.2f;
                 if (m_UIScale < 1)
                 {
                     MiniMode = true;
@@ -1059,13 +1060,16 @@ namespace var_browser
         }
 
         /// <summary>
-        /// v0.18.25: 屏幕能完整容下当前窗口的最大倍率（上限 3x，和 ClampSettings 的范围一致）。
+        /// v0.18.25: 屏幕能完整容下当前窗口的最大倍率（绝对像素倍率）。
         /// 窗口的逻辑尺寸不随倍率变化，所以这个上限可以直接算出来：
         /// 再放大一档，窗口就必然超出屏幕，那"永远不超出屏幕"就无从谈起了。
+        /// v0.18.26: 硬上限从 3x 放宽到 6x —— 有了分辨率基准后，4K 的默认尺寸本身就是 2x，
+        /// 3x 的硬顶会让高分辨率下“相对能放大几倍”反而变小。现在真正起作用的
+        /// 基本只剩“装得下屏幕”这一条，各分辨率下的相对缩放范围都是同一个值。
         /// </summary>
         float MaxFittingScale()
         {
-            float cap = 3f;
+            float cap = 6f;
             if (m_Rect.width > 1f)
             {
                 cap = Mathf.Min(cap, Screen.width / m_Rect.width);
@@ -1078,13 +1082,54 @@ namespace var_browser
         }
 
         /// <summary>
-        /// v0.18.25: 实际生效的倍率 = 用户设置的倍率 与 装得下的最大倍率 取小。
-        /// 内容变多、分辨率变小时自动回落，恢复后自动涨回去，不会改掉用户存下来的设置；
+        /// v0.18.26: 相对 1920x1080 的基准倍率。
+        /// IMGUI 的坐标是像素，而窗口尺寸是按 1080p 手调的：4K 下同样的像素只占半屏，
+        /// 所以“1 倍”在高分辨率下会显得特别小。这里按屏幕尺寸等比放大，
+        /// 让 1 倍在任何分辨率下看起来都差不多大。
+        /// 取宽、高两个比例里小的那个（超宽屏不会被过度放大），且只放大不缩小，
+        /// 免得 720p 这类小窗口把界面缩到看不清。
+        /// </summary>
+        float ResScale
+        {
+            get
+            {
+                if (Settings.Instance.ScaleWithResolution == null
+                    || !Settings.Instance.ScaleWithResolution.Value)
+                {
+                    return 1f;
+                }
+                float byWidth = Screen.width / 1920f;
+                float byHeight = Screen.height / 1080f;
+                return Mathf.Clamp(Mathf.Min(byWidth, byHeight), 1f, 3f);
+            }
+        }
+
+        /// <summary>
+        /// v0.18.26: 用户倍率的可用上限。
+        /// 用户调的是“相对默认大小”的倍率，屏幕装得下的是绝对像素倍率，
+        /// 所以要除以分辨率基准换算一下；再保证至少能到 1 倍（默认大小永远可用）。
+        /// </summary>
+        float MaxUserScale
+        {
+            get { return Mathf.Max(1f, MaxFittingScale() / ResScale); }
+        }
+
+        /// <summary>
+        /// v0.18.26: 实际生效的像素倍率 = 用户倍率 × 分辨率基准，再受“屏幕装得下”约束。
         /// 这样"窗口永远完整留在屏幕内"在任何一帧都成立。
         /// </summary>
         float UIScale
         {
-            get { return Mathf.Min(m_UIScale, MaxFittingScale()); }
+            get { return Mathf.Min(m_UIScale * ResScale, MaxFittingScale()); }
+        }
+
+        /// <summary>
+        /// v0.18.26: 界面上显示的倍率 —— 相对当前分辨率默认大小的倍率，1.0 就是“默认大小”。
+        /// 这也正是配置里存的值，和按钮每一步 0.2 的刻度对得上。
+        /// </summary>
+        float DisplayScale
+        {
+            get { return UIScale / ResScale; }
         }
 
         /// <summary>

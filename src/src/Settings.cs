@@ -19,6 +19,8 @@ namespace var_browser
         public ConfigEntry<string> CustomSceneKey;
         public ConfigEntry<string> CategorySceneKey;
         public ConfigEntry<float> UIScale;
+        // 0.18.26: 界面尺寸跟随屏幕分辨率（以 1920x1080 为基准等比放大，只放大不缩小）
+        public ConfigEntry<bool> ScaleWithResolution;
         public ConfigEntry<Vector2> UIPosition;
         public ConfigEntry<bool> MiniMode;
         public ConfigEntry<bool> PluginsAlwaysEnabled;
@@ -48,6 +50,9 @@ namespace var_browser
             CustomSceneKey = config.Bind<string>("UI", "CustomSceneKey", "Ctrl+Shift+Alpha1", "Shortcut key for open Custom Scene.");
             CategorySceneKey = config.Bind<string>("UI", "CategorySceneKey", "Ctrl+Shift+Alpha2", "Shortcut key for open Category Scene.");
             UIScale = config.Bind<float>("UI", "Scale", 1, "Set UI Scale.");
+            // 0.18.26: IMGUI 的坐标是像素，窗口尺寸是按 1080p 调的；4K 下同样的像素只占半屏。
+            // 打开后按屏幕尺寸把界面等比放大（只放大不缩小），Scale 变成相对这个基准的倍率。
+            ScaleWithResolution = config.Bind<bool>("UI", "ScaleWithResolution", true, "Scale UI with screen resolution (1920x1080 reference). Scale becomes a multiplier on top of it.");
             UIPosition = config.Bind<Vector2>("UI", "Position", Vector2.zero, "Set UI Position.");
             MiniMode = config.Bind<bool>("UI", "MiniMode", false, "Set Mini Mode.");
             PluginsAlwaysEnabled = config.Bind<bool>("Settings", "PluginsAlwaysEnabled", false, "Plugins will always enabled.");
