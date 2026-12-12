@@ -7,6 +7,43 @@
 对外发布版本为 **0.16**，一次性包含下面三节的全部改动；`0.15.1 / 0.15.2 / 0.15.3` 是 0.16 的
 内部迭代编号，保留下来便于按批次回溯问题。
 
+## 0.18.24（修复 0.18.23 的 AssetBundle 加载失败）
+
+0.18.23 把首次加载改成了 `LoadFromMemoryAsync`，但 Unity 2018.1 对部分压缩块
+（例如 `Norm.Cyclorama`、`Register.sofa1`、`Yep.smartphoneFov_Set` 里的 bundle）
+会加载失败，日志表现为 `Error during attempt to load assetbundle ... Not valid`。
+
+- 内存加载失败时回退为「写临时文件 → `LoadFromFileAsync`」，成功后原子改名到缓存，
+  资源不再丢失；正常 bundle 仍走内存加载，不受影响。
+- `creator.name.latest:/...` 别名路径在 `GetVarFileEntry` 查不到时，用我们自己的包索引
+  解析成实际版本 uid 再查一次，覆盖 VaM 用 latest 引用依赖的情况。
+- 缓存目录改在主线程解析（`CacheManager.GetCacheDir` 走 Unity API），后台只负责删文件；
+  启动时主动创建 `ab` 目录，避免「启动过但目录没出现」。
+
+## 0.18.23（AssetBundle 缓存重构）
+
+### 卡顿
+- 首次加载场景时不再同步写 `.ab` 缓存。原来 `CustomAssetLoader` 在协程里直接
+  `File.WriteAllBytes`，一个复杂场景要同步写 1–3 GB（单个 bundle 见过 400 MB），
+  机械盘/杀软环境下表现为「打开场景一直未响应」。现在：命中缓存直接读；未命中先
+  `LoadFromMemoryAsync`，缓存交给后台线程写（临时文件 + 原子改名）。
+- 写缓存失败（磁盘满/文件被占用/目录只读）只记一条 Warning，不再中断整个加载队列。
+
+### 缓存正确性
+- key 从「文件名_大小」改为 `v2_` + FNV1a64(包标识 + 包内路径 + 大小 + zip 条目时间戳)：
+  不同包里同名同大小的 bundle 不再互相命中；包原地重打包（大小不变）也会失效。
+- 加载到损坏的 `.ab` 时自动删除并重建，不再永久缺资源。
+- 旧格式缓存（没有 `v2_` 前缀）启动时后台清理一次。
+
+### 容量
+- 新增 `AssetBundleCacheLimitMB`（默认 4096，0 = 不限）。启动 60 秒后按最后写入时间
+  修剪到上限的 90%，之后每累计写入 512 MB 再修剪一次；最近 10 分钟写过的文件跳过。
+
+### 其他
+- `GetAssetBundleCacheDir` 失败时返回 null（退化为不缓存），不再把异常抛给调用方。
+- 组件未就绪时的 bundle 请求先攒起来，`Start()` 后补处理，不再丢请求。
+- 引用计数只在加载成功时 +1，失败路径不再泄漏。
+
 ## 0.18.22（Hub 缩略图与详情页返回）
 
 ### Hub 缩略图

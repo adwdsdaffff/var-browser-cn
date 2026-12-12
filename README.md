@@ -2,25 +2,28 @@
 
 VaM（Virt-A-Mate）的 BepInEx 插件，在游戏内浏览与安装 `.var` 包、加载场景/预设、管理 Hub 下载与缺失依赖。
 
-本仓库是对上游 [sFisherE/var_browser](https://github.com/sFisherE/var_browser) `v0.15` 的持续维护分支，当前版本 **0.18.22**，面向中文用户。
+本仓库是对上游 [sFisherE/var_browser](https://github.com/sFisherE/var_browser) `v0.15` 的持续维护分支，当前版本 **0.18.24**，面向中文用户。
 
 ## 安装
 
 1. 关闭 VaM。
-2. 把 `release/v0.18.22/BepInEx` 与 `release/v0.18.22/Custom` 覆盖到 VaM 根目录；已装过旧版的，只覆盖 `BepInEx/plugins/var_browser.dll` 即可。
+2. 把 `release/v0.18.24/BepInEx` 与 `release/v0.18.24/Custom` 覆盖到 VaM 根目录；已装过旧版的，只覆盖 `BepInEx/plugins/var_browser.dll` 即可。
 3. 启动游戏，按 `Ctrl+Shift+V` 打开主窗口。
 
-## 0.18.22 改了什么
+## 0.18.24 改了什么
 
-- **Hub 缩略图**：最多 3 个请求并发下载（原来整条队列一次只推进一张，一页 20 张封面约 30 秒才陆续出图）；每个请求 15 秒超时，超时/断连自动重试 2 次；同一封面不再重复入队。
-- **Hub 详情页**：按“返回”统一回到 Hub 列表。原来栈里还有别的详情时会跳到“栈中下一个”资源，从“下载中”返回时就会落到另一个资源的详情页。
+- **AssetBundle 缓存重构**（0.18.23 / 0.18.24）：首次加载场景不再同步写 `.ab` 缓存（原来一个复杂场景要写 1–3 GB，机械盘/杀软环境下表现为“打开场景一直未响应”）；缓存 key 改为带包标识、包内路径、大小和 zip 条目时间戳，修掉“不同包同名同大小互相命中”和“包原地重打包后仍读旧缓存”；损坏缓存自动删除重建。
+- **容量管理**：新增 `AssetBundleCacheLimitMB`（默认 4096，0 = 不限），启动 60 秒后按最后写入时间修剪到上限的 90%，之后每写入 512 MB 再修剪一次。
+- **修复**：`LoadFromMemoryAsync` 对部分压缩块失败时自动回退为文件加载；`creator.name.latest:/...` 别名路径用包索引解析成实际版本。
+- **Hub 缩略图**（0.18.22）：最多 3 路并发 + 15 秒超时 + 2 次重试；Hub 详情页“返回”统一回到列表。
 - 其余改动见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 仓库结构
 
 | 路径 | 内容 |
 |---|---|
-| `release/v0.18.22/` | 发布包（dll、I18N 语言包、README、CHANGELOG） |
+| `release/v0.18.24/` | 当前发布包（dll、I18N 语言包、README、CHANGELOG） |
+| `release/v0.18.22/` | 上一版发布包 |
 | `src/` | 插件源码（C#），基于上游 v0.15 |
 | `build/compile.rsp` | Roslyn 编译响应文件（需本机 VaM 的 Managed 程序集） |
 | `tools/` | 构建/语法检查脚本；`tools/csc` 未随仓库提供，见 `tools/fetch-roslyn.sh` |

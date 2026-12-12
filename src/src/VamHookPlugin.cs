@@ -52,13 +52,24 @@ namespace var_browser
         static string abCacheDir;
         public static string GetAssetBundleCacheDir()
         {
-            if (string.IsNullOrEmpty(abCacheDir))
+            if (!string.IsNullOrEmpty(abCacheDir))
             {
-                abCacheDir = GetCacheRoot() + "/var_browser_cache/ab";
-                if (!Directory.Exists(abCacheDir))
+                return abCacheDir;
+            }
+            try
+            {
+                string dir = GetCacheRoot() + "/var_browser_cache/ab";
+                if (!Directory.Exists(dir))
                 {
-                    Directory.CreateDirectory(abCacheDir);
+                    Directory.CreateDirectory(dir);
                 }
+                abCacheDir = dir;
+            }
+            catch (Exception ex)
+            {
+                // 缓存目录不可写时不要抛给调用方，退化为“不缓存”，加载照常
+                LogUtil.LogWarning("[var browser] assetbundle cache dir unavailable: " + ex.Message);
+                abCacheDir = null;
             }
             return abCacheDir;
         }
@@ -166,6 +177,8 @@ namespace var_browser
             else if (concurrency > 4) { s.DownloadConcurrency.Value = 4; }
             int scanMode = s.StartupScanMode.Value;
             if (scanMode != 0 && scanMode != 1) { s.StartupScanMode.Value = 0; }
+            int abLimit = s.AssetBundleCacheLimitMB.Value;
+            if (abLimit < 0) { s.AssetBundleCacheLimitMB.Value = 0; }
             //界面语言只接受 auto/zh/en，写错就回落 auto
             string language = Settings.Instance.Language.Value;
             if (language != "auto" && language != "zh" && language != "en")
@@ -281,8 +294,40 @@ namespace var_browser
             }
         }
         static bool m_Show = true;//liu修改 改成静态外部消息方法调用
+        void TickAssetBundleCacheTrim()
+        {
+            if (!m_AbTrimScheduled)
+            {
+                return;
+            }
+            m_AbTrimTimer += Time.unscaledDeltaTime;
+            if (m_AbTrimTimer < 60f)
+            {
+                return;
+            }
+            m_AbTrimScheduled = false;
+            long limit = 0L;
+            try
+            {
+                limit = (long)Settings.Instance.AssetBundleCacheLimitMB.Value * 1024L * 1024L;
+            }
+            catch
+            {
+                return;
+            }
+            if (limit > 0L)
+            {
+                string abDir = GetAssetBundleCacheDir();
+                if (!string.IsNullOrEmpty(abDir))
+                {
+                    CustomAssetLoader.TrimCacheAsync(abDir, limit);
+                    LogUtil.LogVerbose("[var browser] assetbundle cache trim started, limit " + (limit / (1024L * 1024L)) + " MB");
+                }
+            }
+        }
         void Update()
         {
+            TickAssetBundleCacheTrim();
             if (UIKey.TestKeyDown())
             {
                 m_Show = !m_Show;
@@ -340,6 +385,10 @@ namespace var_browser
             }
         }
 
+        // 0.18.23: 启动 60 秒后按上限修剪一次 AssetBundle 缓存
+        bool m_AbTrimScheduled;
+        float m_AbTrimTimer;
+
         bool m_Inited = false;
         bool m_UIInited = false;
         void Init()
@@ -395,6 +444,15 @@ namespace var_browser
 				FileManager.Refresh(true, false, false, Settings.Instance.StartupScanMode.Value == 1);
 			}
 			StartCoroutine(CleanupLegacyTextureMeta());
+            // 0.18.23: 旧格式 ab 缓存不再命中，后台一次性清掉；60 秒后再按上限修剪一次
+            // 0.18.24: 目录必须在主线程解析（GetCacheDir 走 Unity API），后台只负责删文件
+            string abCacheDirNow = GetAssetBundleCacheDir();
+            if (!string.IsNullOrEmpty(abCacheDirNow))
+            {
+                CustomAssetLoader.CleanupLegacyCacheAsync(abCacheDirNow);
+            }
+            m_AbTrimScheduled = true;
+            m_AbTrimTimer = 0f;
         }
         static bool s_LegacyCacheCleanupDone;
         static string s_LastPackageFingerprint;

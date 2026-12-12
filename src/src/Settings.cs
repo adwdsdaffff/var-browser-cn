@@ -25,6 +25,8 @@ namespace var_browser
         public ConfigEntry<int> CodePage;
         public ConfigEntry<bool> ReduceTextureSize;
         public ConfigEntry<bool> CacheAssetBundle;
+        // 0.18.23: AssetBundle 缓存上限（MB），0 = 不限制
+        public ConfigEntry<int> AssetBundleCacheLimitMB;
         public ConfigEntry<int> ThumbnailSize;
         public ConfigEntry<int> MaxTextureSize;
         public ConfigEntry<bool> isVAMCacheDir;
@@ -61,6 +63,7 @@ namespace var_browser
             ReduceTextureSize = config.Bind<bool>("Optimze", "ReduceTextureSize", false, "reduce texture size.");
             MaxTextureSize = config.Bind<int>("Optimze", "MaxTextureSize", 1024, "max size for texture.");
             CacheAssetBundle = config.Bind<bool>("Optimze", "CacheAssetBundle", true, "cache assetbundle.");
+            AssetBundleCacheLimitMB = config.Bind<int>("Optimze", "AssetBundleCacheLimitMB", 4096, "Max size of the AssetBundle cache in MB. 0 = unlimited.");
         }
     }
 }
