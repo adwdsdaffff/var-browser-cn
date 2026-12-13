@@ -36,7 +36,7 @@ var_browser 0.18.26
 ----
 
 覆盖 <VaM>\BepInEx\plugins\var_browser.dll
-（267,776 字节，md5 9b6d5b7adad4192c60f96435588aa16f）。
+（267,776 字节，md5 bbb3f313610e6930cd8f3c8f3f8f4dbc）。
 配置文件会多出 [UI] ScaleWithResolution 一项，默认 true。
 
 回滚

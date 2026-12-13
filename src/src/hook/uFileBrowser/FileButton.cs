@@ -60,6 +60,9 @@ namespace var_browser
         bool uninstallConfirming;
         // 0.18.26: 第一次点卸载时临时改掉浏览器标题，3 秒后恢复
         string m_SavedBrowserTitle;
+        bool m_SavedTitleBestFit;
+        int m_SavedTitleMinSize;
+        int m_SavedTitleMaxSize;
 
         //[HideInInspector]
         public string removedPrefix;
@@ -609,6 +612,16 @@ namespace var_browser
                 if (browser != null)
                 {
                     m_SavedBrowserTitle = browser.titleText != null ? browser.titleText.text : null;
+                    if (browser.titleText != null)
+                    {
+                        // 标题栏宽度有限，长句会被截成“将卸载”三个字；临时让字号自适应整句
+                        m_SavedTitleBestFit = browser.titleText.resizeTextForBestFit;
+                        m_SavedTitleMinSize = browser.titleText.resizeTextMinSize;
+                        m_SavedTitleMaxSize = browser.titleText.resizeTextMaxSize;
+                        browser.titleText.resizeTextForBestFit = true;
+                        browser.titleText.resizeTextMinSize = 8;
+                        browser.titleText.resizeTextMaxSize = 20;
+                    }
                     browser.SetTitle(msg);
                 }
                 RefreshInstallStatus();
@@ -626,6 +639,12 @@ namespace var_browser
             if (m_SavedBrowserTitle != null && browser != null)
             {
                 browser.SetTitle(m_SavedBrowserTitle);
+                if (browser.titleText != null)
+                {
+                    browser.titleText.resizeTextForBestFit = m_SavedTitleBestFit;
+                    browser.titleText.resizeTextMinSize = m_SavedTitleMinSize;
+                    browser.titleText.resizeTextMaxSize = m_SavedTitleMaxSize;
+                }
                 m_SavedBrowserTitle = null;
             }
         }
