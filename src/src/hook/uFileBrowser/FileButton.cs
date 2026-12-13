@@ -58,6 +58,8 @@ namespace var_browser
         // 0.18.25: 最近加载的场景路径（由 SuperControllerHook 写入），用于“正在使用”判断
         public static string s_LastLoadedScenePath;
         bool uninstallConfirming;
+        // 0.18.26: 第一次点卸载时临时改掉浏览器标题，3 秒后恢复
+        string m_SavedBrowserTitle;
 
         //[HideInInspector]
         public string removedPrefix;
@@ -356,6 +358,7 @@ namespace var_browser
         public void Set(FileBrowser b, string txt, string path, bool dir, bool hidden, bool hiddenModifiable, bool favorite,bool isAutoInstall, bool allowUseFileAsTemplateSelect, bool isTemplate, bool isTemplateModifiable)
         {
             CancelInvoke("ResetUninstallConfirm");
+            RestoreBrowserTitle();
             uninstallConfirming = false;
             altIcon.texture = null;
             rectTransform = GetComponent<RectTransform>();
@@ -601,19 +604,36 @@ namespace var_browser
             {
                 uninstallConfirming = true;
                 int sceneCount = CountScenes(pkg);
-                LogUtil.Log("[var browser] uninstall confirm: " + pkg.Uid + ", scenes in package: " + sceneCount);
+                string msg = "将卸载 " + pkg.Uid + "（包含 " + sceneCount + " 个场景）";
+                LogUtil.Log("[var browser] " + msg);
+                if (browser != null)
+                {
+                    m_SavedBrowserTitle = browser.titleText != null ? browser.titleText.text : null;
+                    browser.SetTitle(msg);
+                }
                 RefreshInstallStatus();
                 Invoke("ResetUninstallConfirm", 3f);
                 return;
             }
             CancelInvoke("ResetUninstallConfirm");
+            RestoreBrowserTitle();
             uninstallConfirming = false;
             ExecuteUninstall(pkg);
+        }
+
+        void RestoreBrowserTitle()
+        {
+            if (m_SavedBrowserTitle != null && browser != null)
+            {
+                browser.SetTitle(m_SavedBrowserTitle);
+                m_SavedBrowserTitle = null;
+            }
         }
 
         void ResetUninstallConfirm()
         {
             uninstallConfirming = false;
+            RestoreBrowserTitle();
             RefreshInstallStatus();
         }
 
