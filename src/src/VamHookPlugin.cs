@@ -13,7 +13,7 @@ using UnityEngine.UI;
 namespace var_browser
 {
     //插件描述特性 分别为 插件ID 插件名字 插件版本(必须为数字)
-    [BepInPlugin("vam_var_browser", "var_browser", "0.18.21")]
+    [BepInPlugin("vam_var_browser", "var_browser", "0.18.26")]
     public partial class VamHookPlugin : BaseUnityPlugin //继承BaseUnityPlugin
     {
         private KeyUtil UIKey;
@@ -23,6 +23,10 @@ namespace var_browser
         private bool MiniMode;
         float m_UIScale = 1;
         Rect m_Rect = new Rect(0, 0, 160, 50);
+        //v0.18.25: 用户希望窗口待在的位置（屏幕像素，左上角）。
+        //m_Rect.x/y 是“实际画出来的位置”，装不下时会被夹回屏幕内；
+        //这个值不随缩放变化，所以缩回去还能回到用户放的地方，不会累积漂移。
+        Vector2 m_DesiredPos;
 
         public static VamHookPlugin singleton;
 
@@ -90,6 +94,7 @@ namespace var_browser
             MiniMode = Settings.Instance.MiniMode.Value;
 
             m_Rect = new Rect(UIPosition.x, UIPosition.y, 160, 50);
+            m_DesiredPos = new Vector2(UIPosition.x, UIPosition.y);
             if (MiniMode)
             {
                 m_Rect.height = 50;
@@ -171,7 +176,7 @@ namespace var_browser
             else if (maxTex > 4096) { s.MaxTextureSize.Value = 4096; }
             float scale = s.UIScale.Value;
             if (scale < 0.5f) { s.UIScale.Value = 0.5f; }
-            else if (scale > 3f) { s.UIScale.Value = 3f; }
+            else if (scale > 6f) { s.UIScale.Value = 6f; }
             int concurrency = s.DownloadConcurrency.Value;
             if (concurrency < 1) { s.DownloadConcurrency.Value = 1; }
             else if (concurrency > 4) { s.DownloadConcurrency.Value = 4; }
@@ -239,7 +244,8 @@ namespace var_browser
         void OnDestroy()
         {
             TagRegistry.Save();//标签频次只在内存里累加，退出时落盘
-            Settings.Instance.UIPosition.Value = new Vector2((int)m_Rect.x, (int)m_Rect.y);
+            // 0.18.26: 保存用户放的位置，而不是被夹回屏幕后的临时位置
+            Settings.Instance.UIPosition.Value = new Vector2((int)m_DesiredPos.x, (int)m_DesiredPos.y);
             Settings.Instance.MiniMode.Value = MiniMode;
 
             this.Config.Save();
@@ -757,12 +763,17 @@ namespace var_browser
 
         private void DragWnd(int windowsid)
         {
-            GUI.DragWindow(new Rect(0, 0, m_Rect.width, 20));
+            //v0.18.25: 标题栏拖动改到 OnGUI 开头自己处理（HandleWindowDrag）。
+            //原来这里是 GUI.DragWindow(new Rect(0, 0, m_Rect.width, 20))：
+            //它拿屏幕像素的鼠标 delta 去推未缩放的窗口矩形，缩放后拖动速度和鼠标对不上；
+            //而且在窗口函数里改位置晚于本帧的缩放矩阵，拖动时画面会抖。
 
             GUILayout.BeginHorizontal();
             //v0.17(#10-3): 缩放控件挪到最左边并固定宽度。
             //原来是 [状态文本][+][-]，包数或进度一变长就把 +/- 顶开，
             //用户看到的"缩放+- 前面数字错位"就是这个。文本改到后面，长了自然右移。
+            //v0.18.25: 已经顶到“屏幕装得下的最大倍率”时禁用 +，免得点了没反应还不知道为什么
+            GUI.enabled = DisplayScale < MaxUserScale - 0.05f;
             if (GUILayout.Button("+", GUILayout.Width(20)))
             {
                 if (MiniMode)
@@ -773,16 +784,25 @@ namespace var_browser
                 }
                 else
                 {
-                    m_UIScale += 0.2f;
+                    //上限不再是写死的 3x，而是“当前窗口尺寸下屏幕能完整容下的最大倍率”：
+                    //再放大就必然要把窗口顶到屏幕外，没有意义。
+                    //v0.18.26: 这里比的是“相对默认大小”的用户倍率，不是绝对像素倍率
+                    float cap = MaxUserScale;
+                    if (m_UIScale < cap)
+                    {
+                        m_UIScale = Mathf.Min(m_UIScale + 0.2f, cap);
+                    }
                 }
                 Settings.Instance.UIScale.Value = m_UIScale;
                 RestrcitUIRect();
             }
-            //固定宽度显示当前倍率，避免浮点累积导致显示跳变
-            GUILayout.Label(string.Format("{0:0.0}x", m_UIScale), GUILayout.Width(40));
+            GUI.enabled = true;
+            //固定宽度显示当前倍率，避免浮点累积导致显示跳变；显示的是实际生效的倍率
+            GUILayout.Label(string.Format("{0:0.0}x", DisplayScale), GUILayout.Width(40));
             if (GUILayout.Button("-", GUILayout.Width(20)))
             {
-                m_UIScale -= 0.2f;
+                //从“看得见的倍率”往下减：内容变多把倍率压过时，第一下也照样有反应
+                m_UIScale = DisplayScale - 0.2f;
                 if (m_UIScale < 1)
                 {
                     MiniMode = true;
@@ -791,6 +811,7 @@ namespace var_browser
                 m_UIScale = Mathf.Max(m_UIScale, 1);
 
                 Settings.Instance.UIScale.Value = m_UIScale;
+                RestrcitUIRect();
             }
             GUILayout.Label(string.Format("<color=#00FF00><b>{0}</b></color> {1}", FileManager.s_InstalledCount, prograssText));
             GUILayout.EndHorizontal();
@@ -977,8 +998,22 @@ namespace var_browser
         {
             if (!m_Show)
                 return;
+
+            //v0.18.25: 标题栏拖动放到改 GUI.matrix 之前处理。这时既没有缩放矩阵也没有 Clip，
+            //Event.current 里的坐标就是屏幕像素，和 m_Rect 的位置是同一套坐标（见 HandleWindowDrag）。
+            bool showWindow = m_Inited
+                && (m_FileBrowser == null || !m_FileBrowser.window.activeSelf);
+            if (showWindow)
+            {
+                HandleWindowDrag();
+            }
+            else
+            {
+                //窗口被预览界面挡住时不再收拖动，避免“按住拖到一半被隐藏，松开后还接着拖”
+                m_DragArmed = false;
+            }
+
             var pre = GUI.matrix;
-            GUI.matrix = Matrix4x4.TRS(new Vector3(0, 0, 0), Quaternion.identity, new Vector3(m_UIScale, m_UIScale, 1));
             //v0.18: IMGUI 默认字体（Arial）没有中日韩字形，中文模式下会显示成方块。
             //这里临时换上系统自带的中文字体，画完立刻还原，避免影响游戏自己的 IMGUI。
             Font preFont = GUI.skin.font;
@@ -998,15 +1033,13 @@ namespace var_browser
                 //    m_Rect = GUILayout.Window(0, m_Rect, DragWnd, "dragable area");
                 //}
                 //else
-                bool show = true;
                 //打开预览界面的时候不显示这个界面
-                if (m_FileBrowser != null && m_FileBrowser.window.activeSelf)
+                if (showWindow)
                 {
-                    show = false;
-                }
-                if (show)
-                {
+                    //v0.18.25: 先夹位置再算矩阵。缩放矩阵的平移量取决于本帧最终的 m_Rect，
+                    //顺序反了就会用上一帧的位置画本帧的窗口，跟手感和抖动都会出问题。
                     RestrcitUIRect();
+                    ApplyUIScale();
                     m_Rect = GUILayout.Window(0, m_Rect, DragWnd, UiText.T("dragable area", "var browser（可拖动）"));
 
                 }
@@ -1015,6 +1048,8 @@ namespace var_browser
             {
                 //首次扫描期间界面还没建好，这里至少把进度显示出来，
                 //否则用户面对的就是一个静止的“正在启动”，不知道卡住了还是在干活
+                //这段提示画在 (0,0)，沿用“绕屏幕左上角缩放”的矩阵，和旧行为一致
+                GUI.matrix = Matrix4x4.TRS(new Vector3(0, 0, 0), Quaternion.identity, new Vector3(UIScale, UIScale, 1));
                 string waitText = string.IsNullOrEmpty(prograssText)
                     ? UiText.T("var browser is starting...", "var browser 正在启动…")
                     : string.Format(UiText.T("var browser is scanning packages {0}", "var browser 正在扫描包 {0}"), prograssText);
@@ -1023,6 +1058,164 @@ namespace var_browser
 
             GUI.skin.font = preFont;
             GUI.matrix = pre;
+        }
+
+        /// <summary>
+        /// v0.18.25: 屏幕能完整容下当前窗口的最大倍率（绝对像素倍率）。
+        /// 窗口的逻辑尺寸不随倍率变化，所以这个上限可以直接算出来：
+        /// 再放大一档，窗口就必然超出屏幕，那"永远不超出屏幕"就无从谈起了。
+        /// v0.18.26: 硬上限从 3x 放宽到 6x —— 有了分辨率基准后，4K 的默认尺寸本身就是 2x，
+        /// 3x 的硬顶会让高分辨率下“相对能放大几倍”反而变小。现在真正起作用的
+        /// 基本只剩“装得下屏幕”这一条，各分辨率下的相对缩放范围都是同一个值。
+        /// </summary>
+        float MaxFittingScale()
+        {
+            float cap = 6f;
+            if (m_Rect.width > 1f)
+            {
+                cap = Mathf.Min(cap, Screen.width / m_Rect.width);
+            }
+            if (m_Rect.height > 1f)
+            {
+                cap = Mathf.Min(cap, Screen.height / m_Rect.height);
+            }
+            return Mathf.Clamp(cap, 1f, 6f);
+        }
+
+        /// <summary>
+        /// v0.18.26: 相对 1920x1080 的基准倍率。
+        /// IMGUI 的坐标是像素，而窗口尺寸是按 1080p 手调的：4K 下同样的像素只占半屏，
+        /// 所以“1 倍”在高分辨率下会显得特别小。这里按屏幕尺寸等比放大，
+        /// 让 1 倍在任何分辨率下看起来都差不多大。
+        /// 取宽、高两个比例里小的那个（超宽屏不会被过度放大），且只放大不缩小，
+        /// 免得 720p 这类小窗口把界面缩到看不清。
+        /// </summary>
+        float ResScale
+        {
+            get
+            {
+                if (Settings.Instance.ScaleWithResolution == null
+                    || !Settings.Instance.ScaleWithResolution.Value)
+                {
+                    return 1f;
+                }
+                float byWidth = Screen.width / 1920f;
+                float byHeight = Screen.height / 1080f;
+                return Mathf.Clamp(Mathf.Min(byWidth, byHeight), 1f, 3f);
+            }
+        }
+
+        /// <summary>
+        /// v0.18.26: 用户倍率的可用上限。
+        /// 用户调的是“相对默认大小”的倍率，屏幕装得下的是绝对像素倍率，
+        /// 所以要除以分辨率基准换算一下；再保证至少能到 1 倍（默认大小永远可用）。
+        /// </summary>
+        float MaxUserScale
+        {
+            get { return Mathf.Max(1f, MaxFittingScale() / ResScale); }
+        }
+
+        /// <summary>
+        /// v0.18.26: 实际生效的像素倍率 = 用户倍率 × 分辨率基准，再受“屏幕装得下”约束。
+        /// 这样"窗口永远完整留在屏幕内"在任何一帧都成立。
+        /// </summary>
+        float UIScale
+        {
+            get { return Mathf.Min(m_UIScale * ResScale, MaxFittingScale()); }
+        }
+
+        /// <summary>
+        /// v0.18.26: 界面上显示的倍率 —— 相对当前分辨率默认大小的倍率，1.0 就是“默认大小”。
+        /// 这也正是配置里存的值，和按钮每一步 0.2 的刻度对得上。
+        /// </summary>
+        float DisplayScale
+        {
+            get { return UIScale / ResScale; }
+        }
+
+        /// <summary>
+        /// v0.18.25: 整体缩放。
+        /// 旧写法是 TRS(Vector3.zero, ...)，等于以“屏幕左上角”为支点放大：
+        /// 窗口逻辑坐标 (x,y) 会被画到 (x*scale, y*scale)，所以一按 +/- 窗口就整块往右下/左上跳
+        /// （1.2x 时原来在 (300,100) 的窗口会画到 (360,120)）。
+        /// 这里把平移量取成 pos*(1-scale)，让 (x,y) 仍然映射回屏幕 (x,y)：
+        /// 效果是“左上角钉死、只往右下变大”；scale==1 时矩阵恰好是单位矩阵，与旧行为完全一致。
+        /// </summary>
+        void ApplyUIScale()
+        {
+            float scale = UIScale;
+            GUI.matrix = Matrix4x4.TRS(
+                new Vector3(m_Rect.x * (1f - scale), m_Rect.y * (1f - scale), 0f),
+                Quaternion.identity,
+                new Vector3(scale, scale, 1f));
+        }
+
+        //标题栏拖动状态。m_Rect.x/y 是屏幕像素，下面这些坐标也全部用屏幕像素。
+        bool m_DragArmed;
+        bool m_DragMoved;
+        Vector2 m_DragStart;
+        Vector2 m_DragOrigin;
+
+        /// <summary>
+        /// v0.18.25: 自己处理标题栏拖动，不再用 GUI.DragWindow。
+        /// 1) DragWindow 是拿鼠标的“屏幕像素 delta”去推未缩放的窗口矩形，缩放后拖动速度和鼠标对不上；
+        /// 2) 它在窗口函数里改位置，而这一帧的缩放矩阵是按窗口位置提前算好的，
+        ///    拖动过程中窗口会先冲出去再回弹。
+        /// 放到 OnGUI 开头做就没有这两个问题：单位矩阵、无 Clip，事件坐标就是屏幕像素。
+        /// </summary>
+        void HandleWindowDrag()
+        {
+            Event e = Event.current;
+            if (e == null)
+            {
+                return;
+            }
+            if (e.type == EventType.MouseDown && e.button == 0)
+            {
+                //标题栏在屏幕上就是 (x, y) 起、宽高各乘倍率的一块
+                float scale = UIScale;
+                Rect titleBar = new Rect(m_Rect.x, m_Rect.y, m_Rect.width * scale, 20f * scale);
+                m_DragArmed = titleBar.Contains(e.mousePosition);
+                m_DragMoved = false;
+                m_DragStart = e.mousePosition;
+                m_DragOrigin = new Vector2(m_Rect.x, m_Rect.y);
+                return;
+            }
+            if (!m_DragArmed)
+            {
+                return;
+            }
+            if (e.type == EventType.MouseUp)
+            {
+                m_DragArmed = false;
+                m_DragMoved = false;
+                return;
+            }
+            if (e.type != EventType.MouseDrag || e.button != 0)
+            {
+                return;
+            }
+
+            //位移超过 3px 才算拖动：点 +/- 时手抖一下不该把窗口带跑
+            Vector2 offset = e.mousePosition - m_DragStart;
+            if (!m_DragMoved)
+            {
+                if (offset.sqrMagnitude < 9f)
+                {
+                    return;
+                }
+                m_DragMoved = true;
+            }
+
+            float maxX, maxY;
+            GetWindowPosLimits(out maxX, out maxY);
+            Vector2 want = m_DragOrigin + offset;
+            //拖动时同样不允许拖出屏幕
+            m_DesiredPos = new Vector2(Mathf.Clamp(want.x, 0f, maxX), Mathf.Clamp(want.y, 0f, maxY));
+            m_Rect.x = m_DesiredPos.x;
+            m_Rect.y = m_DesiredPos.y;
+            //贴边后把参考点跟着挪，往回拖的第一下就能立刻跟手
+            m_DragOrigin = m_DesiredPos - offset;
         }
 
         static Font m_UIFont;
@@ -1060,18 +1253,31 @@ namespace var_browser
             LogUtil.LogWarning("[var browser] no CJK font found, UI text may show as boxes");
             return null;
         }
+        /// <summary>
+        /// v0.18.25: 窗口左上角在屏幕上允许的范围 —— 让整块窗口都留在屏幕内。
+        /// 窗口尺寸是“未缩放尺寸 × 倍率”，所以上限是 Screen - 尺寸*倍率。
+        /// 只有屏幕本身就装不下（倍率被 MaxFittingScale 压到 1x 仍然超大）时结果才会是 0。
+        /// </summary>
+        void GetWindowPosLimits(out float maxX, out float maxY)
+        {
+            float scale = UIScale;
+            maxX = Mathf.Max(0f, Screen.width - m_Rect.width * scale);
+            maxY = Mathf.Max(0f, Screen.height - m_Rect.height * scale);
+        }
+
+        /// <summary>
+        /// v0.18.25: 把窗口夹进屏幕，保证整块窗口都在可见范围内。
+        /// 位置来源是 m_DesiredPos（用户放的位置），不是上一帧画出来的位置：
+        /// 放大到装不下时窗口只是“临时”被推回来，缩小回去还能回到用户放的地方，不会累积漂移
+        /// —— 旧逻辑直接改写 m_Rect 且只往小里改，点几次 +/- 就再也回不到原位，还会被存进配置。
+        /// </summary>
         void RestrcitUIRect()
         {
-            m_Rect.x = Mathf.Max(0, m_Rect.x);
-            m_Rect.y = Mathf.Max(0, m_Rect.y);
-            if ((m_Rect.x + m_Rect.width) * m_UIScale > Screen.width)
-            {
-                m_Rect.x = Math.Max(0, ((float)Screen.width / m_UIScale) - m_Rect.width);
-            }
-            if ((m_Rect.y + m_Rect.height) * m_UIScale > Screen.height)
-            {
-                m_Rect.y = Math.Max(0, ((float)Screen.height / m_UIScale) - m_Rect.height);
-            }
+            float maxX, maxY;
+            GetWindowPosLimits(out maxX, out maxY);
+
+            m_Rect.x = Mathf.Clamp(m_DesiredPos.x, 0f, maxX);
+            m_Rect.y = Mathf.Clamp(m_DesiredPos.y, 0f, maxY);
         }
         //点击预览界面item之后的回调
         protected void LoadFromSceneWorldDialog(string saveName)

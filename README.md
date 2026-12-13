@@ -2,13 +2,19 @@
 
 VaM（Virt-A-Mate）的 BepInEx 插件，在游戏内浏览与安装 `.var` 包、加载场景/预设、管理 Hub 下载与缺失依赖。
 
-本仓库是对上游 [sFisherE/var_browser](https://github.com/sFisherE/var_browser) `v0.15` 的持续维护分支，当前版本 **0.18.25**，面向中文用户。
+本仓库是对上游 [sFisherE/var_browser](https://github.com/sFisherE/var_browser) `v0.15` 的持续维护分支，当前版本 **0.18.26**，面向中文用户。
 
 ## 安装
 
 1. 关闭 VaM。
-2. 把 `release/v0.18.25/BepInEx` 与 `release/v0.18.25/Custom` 覆盖到 VaM 根目录；已装过旧版的，只覆盖 `BepInEx/plugins/var_browser.dll` 即可。
+2. 把 `release/v0.18.26/BepInEx` 与 `release/v0.18.26/Custom` 覆盖到 VaM 根目录；已装过旧版的，只覆盖 `BepInEx/plugins/var_browser.dll` 即可。
 3. 启动游戏，按 `Ctrl+Shift+V` 打开主窗口。
+
+## 0.18.26 改了什么
+
+- **UI 缩放修复**（合并 PR #1）：缩放支点改到窗口左上角，点 `+`/`-` 不再让窗口跳位；窗口始终夹在屏幕内；顶到上限时 `+` 置灰；标题栏拖动与鼠标 1:1。
+- **分辨率自适应**：新增 `[UI] ScaleWithResolution`（默认 `true`），按 1920×1080 基准等比放大（4K → 2.0x，1440p → 1.33x，1080p/720p 不变）；`Scale` 改为相对倍率，硬上限放宽到 6.0x。
+- 升级提示：手工把 `Scale` 设成 >1 补偿过分辨率的用户，升级后把 `Scale` 改回 1 即可；`Position` 改为屏幕像素，第一次启动位置可能偏一点。
 
 ## 0.18.25 新增
 
@@ -28,9 +34,9 @@ VaM（Virt-A-Mate）的 BepInEx 插件，在游戏内浏览与安装 `.var` 包�
 
 | 路径 | 内容 |
 |---|---|
-| `release/v0.18.25/` | 当前发布包（dll、I18N 语言包、README、CHANGELOG） |
-| `release/v0.18.24/` | 上一版发布包 |
-| `release/v0.18.22/` | 更早的发布包 |
+| `release/v0.18.26/` | 当前发布包（dll、I18N 语言包、README、CHANGELOG） |
+| `release/v0.18.25/` | 上一版发布包 |
+| `release/v0.18.24/` | 更早的发布包 |
 | `src/` | 插件源码（C#），基于上游 v0.15 |
 | `build/compile.rsp` | Roslyn 编译响应文件（需本机 VaM 的 Managed 程序集） |
 | `tools/` | 构建/语法检查脚本；`tools/csc` 未随仓库提供，见 `tools/fetch-roslyn.sh` |
