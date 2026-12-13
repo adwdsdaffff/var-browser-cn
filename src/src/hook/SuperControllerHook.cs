@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.RegularExpressions;
@@ -153,6 +153,8 @@ namespace var_browser
             try
             {
                 LogUtil.LogVerbose("PreLoadInternal " + saveName + " " + loadMerge + " " + editMode);
+                // 0.18.25: 记录每个加载的场景，场景列表据此判断“要卸载的包是否正在使用”
+                FileButton.s_LastLoadedScenePath = saveName;
                 if (saveName == "Saves\\scene\\MeshedVR\\default.json")
                 {
                     if (File.Exists(saveName))

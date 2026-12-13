@@ -55,6 +55,10 @@ namespace var_browser
         //[HideInInspector]
         public string fullPath;
 
+        // 0.18.25: 最近加载的场景路径（由 SuperControllerHook 写入），用于“正在使用”判断
+        public static string s_LastLoadedScenePath;
+        bool uninstallConfirming;
+
         //[HideInInspector]
         public string removedPrefix;
 
@@ -351,6 +355,8 @@ namespace var_browser
         }
         public void Set(FileBrowser b, string txt, string path, bool dir, bool hidden, bool hiddenModifiable, bool favorite,bool isAutoInstall, bool allowUseFileAsTemplateSelect, bool isTemplate, bool isTemplateModifiable)
         {
+            CancelInvoke("ResetUninstallConfirm");
+            uninstallConfirming = false;
             altIcon.texture = null;
             rectTransform = GetComponent<RectTransform>();
             browser = b;
@@ -402,8 +408,8 @@ namespace var_browser
             if (browser.inGame)
             {
                 deleteButton.gameObject.SetActive(false);
-                //deleteButton.onClick.RemoveAllListeners();
-                //deleteButton.onClick.AddListener(EnsureInstalled);
+                deleteButton.onClick.RemoveAllListeners();
+                deleteButton.onClick.AddListener(OnUninstallClick);
 
                 renameButton.gameObject.SetActive(true);
                 renameButton.onClick.RemoveAllListeners();
@@ -418,8 +424,8 @@ namespace var_browser
             else
             {
                 deleteButton.gameObject.SetActive(false);//ensureInstallButton
-                //deleteButton.onClick.RemoveAllListeners();
-                //deleteButton.onClick.AddListener(EnsureInstalled);
+                deleteButton.onClick.RemoveAllListeners();
+                deleteButton.onClick.AddListener(OnUninstallClick);
 
                 renameButton.gameObject.SetActive(true);
                 renameButton.onClick.RemoveAllListeners();
@@ -491,6 +497,7 @@ namespace var_browser
             useFileAsTemplateToggle.onValueChanged.AddListener(OnSetAutoInstall);
 
             UpdateButtonImageColor(isInstalled, isAutoInstall, isFavorite);
+            RefreshUninstallButton(fileEntry);
         }
         void UpdateButtonImageColor(bool isInstalled, bool isAutoInstall,bool isFavorite)
         {
@@ -510,6 +517,122 @@ namespace var_browser
                 return;
             }
             this.buttonImage.color = Color.white;
+        }
+
+        // 0.18.25: 场景列表里的“卸载”按钮。只对包内、已安装的条目显示；
+        // 包正在被当前场景使用时禁用并提示。
+        void RefreshUninstallButton(FileEntry fileEntry)
+        {
+            if (deleteButton == null)
+            {
+                return;
+            }
+            VarFileEntry varEntry = fileEntry as VarFileEntry;
+            if (varEntry == null || varEntry.Package == null || !varEntry.Package.Path.StartsWith("AddonPackages/"))
+            {
+                deleteButton.gameObject.SetActive(false);
+                return;
+            }
+
+            bool inUse = IsPackageInUse(varEntry.Package);
+            deleteButton.gameObject.SetActive(true);
+            deleteButton.interactable = !inUse;
+            Transform textTransform = deleteButton.transform.Find("Text");
+            Text txt = textTransform != null ? textTransform.GetComponent<Text>() : null;
+            if (txt != null)
+            {
+                if (inUse)
+                {
+                    txt.text = "正在使用";
+                }
+                else if (uninstallConfirming)
+                {
+                    txt.text = "确认卸载?";
+                }
+                else
+                {
+                    txt.text = "卸载";
+                }
+            }
+        }
+
+        public static bool IsPackageInUse(VarPackage pkg)
+        {
+            string scenePath = s_LastLoadedScenePath;
+            if (string.IsNullOrEmpty(scenePath) || pkg == null)
+            {
+                return false;
+            }
+            string prefix = pkg.Uid + ":/";
+            return scenePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(scenePath, pkg.Path, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public void OnUninstallClick()
+        {
+            FileEntry fileEntry = var_browser.FileManager.GetFileEntry(fullPath, true);
+            VarFileEntry varEntry = fileEntry as VarFileEntry;
+            if (varEntry == null || varEntry.Package == null)
+            {
+                return;
+            }
+            if (IsPackageInUse(varEntry.Package))
+            {
+                SuperController.LogError("[var browser] 该包正在被当前场景使用，先加载其他场景再卸载");
+                return;
+            }
+            if (!uninstallConfirming)
+            {
+                uninstallConfirming = true;
+                int sceneCount = CountScenes(varEntry.Package);
+                LogUtil.Log("[var browser] uninstall confirm: " + varEntry.Package.Uid + ", scenes in package: " + sceneCount);
+                RefreshInstallStatus();
+                Invoke("ResetUninstallConfirm", 3f);
+                return;
+            }
+            CancelInvoke("ResetUninstallConfirm");
+            uninstallConfirming = false;
+            ExecuteUninstall(varEntry);
+        }
+
+        void ResetUninstallConfirm()
+        {
+            uninstallConfirming = false;
+            RefreshInstallStatus();
+        }
+
+        void ExecuteUninstall(VarFileEntry varEntry)
+        {
+            bool dirty = varEntry.Package.UninstallSelf();
+            if (dirty)
+            {
+                LogUtil.Log("[var browser] uninstalled package " + varEntry.Package.Uid);
+                MVR.FileManagement.FileManager.Refresh();
+                var_browser.FileManager.Refresh();
+            }
+        }
+
+        static int CountScenes(VarPackage pkg)
+        {
+            int count = 0;
+            try
+            {
+                if (pkg != null && pkg.FileEntries != null)
+                {
+                    for (int i = 0; i < pkg.FileEntries.Count; i++)
+                    {
+                        string internalPath = pkg.FileEntries[i].InternalPath;
+                        if (internalPath.StartsWith("Saves/scene/") && internalPath.EndsWith(".json"))
+                        {
+                            count++;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return count;
         }
     }
 }

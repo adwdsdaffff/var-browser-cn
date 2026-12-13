@@ -2,13 +2,19 @@
 
 VaM（Virt-A-Mate）的 BepInEx 插件，在游戏内浏览与安装 `.var` 包、加载场景/预设、管理 Hub 下载与缺失依赖。
 
-本仓库是对上游 [sFisherE/var_browser](https://github.com/sFisherE/var_browser) `v0.15` 的持续维护分支，当前版本 **0.18.24**，面向中文用户。
+本仓库是对上游 [sFisherE/var_browser](https://github.com/sFisherE/var_browser) `v0.15` 的持续维护分支，当前版本 **0.18.25**，面向中文用户。
 
 ## 安装
 
 1. 关闭 VaM。
-2. 把 `release/v0.18.24/BepInEx` 与 `release/v0.18.24/Custom` 覆盖到 VaM 根目录；已装过旧版的，只覆盖 `BepInEx/plugins/var_browser.dll` 即可。
+2. 把 `release/v0.18.25/BepInEx` 与 `release/v0.18.25/Custom` 覆盖到 VaM 根目录；已装过旧版的，只覆盖 `BepInEx/plugins/var_browser.dll` 即可。
 3. 启动游戏，按 `Ctrl+Shift+V` 打开主窗口。
+
+## 0.18.25 新增
+
+- **场景列表单独卸载**：场景选择页里，每个包内、已安装的场景多一个「卸载」按钮，点两次确认后把该场景所属的 `.var` 从 `AddonPackages` 移回 `AllPackages`。
+- 包正在被当前场景使用时，按钮显示「正在使用」并禁用，避免卸载后当前场景丢资源。
+- 本地场景文件（`Saves/scene` 下的真实 json）不显示卸载按钮。
 
 ## 0.18.24 改了什么
 
@@ -22,8 +28,9 @@ VaM（Virt-A-Mate）的 BepInEx 插件，在游戏内浏览与安装 `.var` 包�
 
 | 路径 | 内容 |
 |---|---|
-| `release/v0.18.24/` | 当前发布包（dll、I18N 语言包、README、CHANGELOG） |
-| `release/v0.18.22/` | 上一版发布包 |
+| `release/v0.18.25/` | 当前发布包（dll、I18N 语言包、README、CHANGELOG） |
+| `release/v0.18.24/` | 上一版发布包 |
+| `release/v0.18.22/` | 更早的发布包 |
 | `src/` | 插件源码（C#），基于上游 v0.15 |
 | `build/compile.rsp` | Roslyn 编译响应文件（需本机 VaM 的 Managed 程序集） |
 | `tools/` | 构建/语法检查脚本；`tools/csc` 未随仓库提供，见 `tools/fetch-roslyn.sh` |
