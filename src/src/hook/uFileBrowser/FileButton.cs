@@ -519,22 +519,38 @@ namespace var_browser
             this.buttonImage.color = Color.white;
         }
 
-        // 0.18.25: 场景列表里的“卸载”按钮。只对包内、已安装的条目显示；
-        // 包正在被当前场景使用时禁用并提示。
+        static VarPackage GetPackageOfEntry(FileEntry fileEntry)
+        {
+            VarFileEntry varEntry = fileEntry as VarFileEntry;
+            if (varEntry != null)
+            {
+                return varEntry.Package;
+            }
+            SystemFileEntry sysEntry = fileEntry as SystemFileEntry;
+            if (sysEntry != null && sysEntry.isVar)
+            {
+                return sysEntry.package;
+            }
+            return null;
+        }
+
+        // 0.18.26: 列表里的“卸载”按钮。包内条目（VarFileEntry）和包列表（SystemFileEntry, isVar）
+        // 都支持；只对已安装的包显示，正在被当前场景使用时禁用并提示。
         void RefreshUninstallButton(FileEntry fileEntry)
         {
             if (deleteButton == null)
             {
                 return;
             }
-            VarFileEntry varEntry = fileEntry as VarFileEntry;
-            if (varEntry == null || varEntry.Package == null || !varEntry.Package.Path.StartsWith("AddonPackages/"))
+
+            VarPackage pkg = GetPackageOfEntry(fileEntry);
+            if (pkg == null || !pkg.Path.StartsWith("AddonPackages/"))
             {
                 deleteButton.gameObject.SetActive(false);
                 return;
             }
 
-            bool inUse = IsPackageInUse(varEntry.Package);
+            bool inUse = IsPackageInUse(pkg);
             deleteButton.gameObject.SetActive(true);
             deleteButton.interactable = !inUse;
             Transform textTransform = deleteButton.transform.Find("Text");
@@ -571,12 +587,12 @@ namespace var_browser
         public void OnUninstallClick()
         {
             FileEntry fileEntry = var_browser.FileManager.GetFileEntry(fullPath, true);
-            VarFileEntry varEntry = fileEntry as VarFileEntry;
-            if (varEntry == null || varEntry.Package == null)
+            VarPackage pkg = GetPackageOfEntry(fileEntry);
+            if (pkg == null)
             {
                 return;
             }
-            if (IsPackageInUse(varEntry.Package))
+            if (IsPackageInUse(pkg))
             {
                 SuperController.LogError("[var browser] 该包正在被当前场景使用，先加载其他场景再卸载");
                 return;
@@ -584,15 +600,15 @@ namespace var_browser
             if (!uninstallConfirming)
             {
                 uninstallConfirming = true;
-                int sceneCount = CountScenes(varEntry.Package);
-                LogUtil.Log("[var browser] uninstall confirm: " + varEntry.Package.Uid + ", scenes in package: " + sceneCount);
+                int sceneCount = CountScenes(pkg);
+                LogUtil.Log("[var browser] uninstall confirm: " + pkg.Uid + ", scenes in package: " + sceneCount);
                 RefreshInstallStatus();
                 Invoke("ResetUninstallConfirm", 3f);
                 return;
             }
             CancelInvoke("ResetUninstallConfirm");
             uninstallConfirming = false;
-            ExecuteUninstall(varEntry);
+            ExecuteUninstall(pkg);
         }
 
         void ResetUninstallConfirm()
@@ -601,12 +617,12 @@ namespace var_browser
             RefreshInstallStatus();
         }
 
-        void ExecuteUninstall(VarFileEntry varEntry)
+        void ExecuteUninstall(VarPackage pkg)
         {
-            bool dirty = varEntry.Package.UninstallSelf();
+            bool dirty = pkg.UninstallSelf();
             if (dirty)
             {
-                LogUtil.Log("[var browser] uninstalled package " + varEntry.Package.Uid);
+                LogUtil.Log("[var browser] uninstalled package " + pkg.Uid);
                 MVR.FileManagement.FileManager.Refresh();
                 var_browser.FileManager.Refresh();
             }
