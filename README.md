@@ -2,13 +2,20 @@
 
 VaM（Virt-A-Mate）的 BepInEx 插件，在游戏内浏览与安装 `.var` 包、加载场景/预设、管理 Hub 下载与缺失依赖。
 
-本仓库是对上游 [sFisherE/var_browser](https://github.com/sFisherE/var_browser) `v0.15` 的持续维护分支，当前版本 **0.18.26**，面向中文用户。
+本仓库是对上游 [sFisherE/var_browser](https://github.com/sFisherE/var_browser) `v0.15` 的持续维护分支，当前版本 **0.18.27**，面向中文用户。
 
 ## 安装
 
 1. 关闭 VaM。
-2. 把 `release/v0.18.26/BepInEx` 与 `release/v0.18.26/Custom` 覆盖到 VaM 根目录；已装过旧版的，只覆盖 `BepInEx/plugins/var_browser.dll` 即可。
+2. 把 `release/v0.18.27/BepInEx` 与 `release/v0.18.27/Custom` 覆盖到 VaM 根目录；已装过旧版的，只覆盖 `BepInEx/plugins/var_browser.dll` 即可。
 3. 启动游戏，按 `Ctrl+Shift+V` 打开主窗口。
+
+## 0.18.27 改了什么
+
+- **不再每次全量重扫**：旧缓存的时间戳存成了本地 FileTime（比 UTC 多 8 小时），原来每次刷新都判定过期、重扫 2848 个包。现在按「缓存文件比 .var 新 + 大小一致」判断，包更新会自动失效，其余直接复用。
+- **按钮状态不再串**：安装/卸载后立即更新包路径并刷新按钮，点一次就变蓝；列表查询不再改写按钮自己的路径，避免点 A 影响 B；扫描期间查不到条目时保留原状态，不再刷白。
+- **已安装数量稳定**：改为按文件系统统计 `AddonPackages` 下的 `.var` 数量，不再随扫描中间态跳 93/100。
+- **重复包保险**：同 uid 重复包不再自动注销替换（保留先注册的一份并记警告），避免包对象反复重建导致状态乱跳。
 
 ## 0.18.26 改了什么
 
@@ -34,9 +41,9 @@ VaM（Virt-A-Mate）的 BepInEx 插件，在游戏内浏览与安装 `.var` 包�
 
 | 路径 | 内容 |
 |---|---|
-| `release/v0.18.26/` | 当前发布包（dll、I18N 语言包、README、CHANGELOG） |
-| `release/v0.18.25/` | 上一版发布包 |
-| `release/v0.18.24/` | 更早的发布包 |
+| `release/v0.18.27/` | 当前发布包（dll、I18N 语言包、README、CHANGELOG） |
+| `release/v0.18.26/` | 上一版发布包 |
+| `release/v0.18.25/` | 更早的发布包 |
 | `src/` | 插件源码（C#），基于上游 v0.15 |
 | `build/compile.rsp` | Roslyn 编译响应文件（需本机 VaM 的 Managed 程序集） |
 | `tools/` | 构建/语法检查脚本；`tools/csc` 未随仓库提供，见 `tools/fetch-roslyn.sh` |

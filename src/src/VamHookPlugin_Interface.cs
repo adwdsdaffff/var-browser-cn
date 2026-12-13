@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System;
 using System.Collections.Generic;
 using UnityEngine;
@@ -49,10 +49,12 @@ namespace var_browser
         public void UninstallAll()
         {
             string[] addonVarPaths = Directory.GetFiles("AddonPackages", "*.var", SearchOption.AllDirectories);
+            int removed = 0;
+            int kept = 0;
             foreach (var item in addonVarPaths)
             {
                 string name = Path.GetFileNameWithoutExtension(item);
-                if (FileEntry.AutoInstallLookup.Contains(name)) continue;
+                if (FileEntry.AutoInstallLookup.Contains(name)) { kept++; continue; }
                 if (item.StartsWith("AddonPackages"))
                 {
                     string targetPath = "AllPackages" + item.Substring("AddonPackages".Length);
@@ -60,11 +62,25 @@ namespace var_browser
                     if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
                     if (File.Exists(targetPath)) continue;
                     File.Move(item, targetPath);
+                    removed++;
                 }
             }
             MVR.FileManagement.FileManager.Refresh();
             var_browser.FileManager.Refresh();
             RemoveEmptyFolder("AddonPackages");
+            // 0.18.27: 移动完立即按文件系统重算；AutoInstall 的包保持原样，标记也不动
+            var_browser.FileManager.RecalculateInstalledCount();
+            string logLine = "[var browser] uninstall all: removed " + removed + ", kept auto-install " + kept;
+            LogUtil.Log(logLine);
+            try
+            {
+                string logDir = "Custom/PluginData/sfishere";
+                if (!Directory.Exists(logDir)) Directory.CreateDirectory(logDir);
+                File.AppendAllText(logDir + "/uninstall.log", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + logLine + "\n");
+            }
+            catch
+            {
+            }
         }
         public void OpenHubBrowse()
         {

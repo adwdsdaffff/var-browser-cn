@@ -494,16 +494,15 @@ namespace var_browser
                     }
                     foreach (string item3 in addSet)
                     {
-                        //Fix 1: 同一个 uid 可能还挂着「移动前路径」的旧对象。
-                        //旧对象已经指向一个不存在的文件，而且 Scaned 永远是 true，
-                        //留着它会让新路径注册失败或注册出一个读不到条目的空包。
                         string addUid = packagePathToUid(item3).Trim();
                         VarPackage stale;
                         if (packagesByUid.TryGetValue(addUid, out stale))
                         {
-                            LogUtil.Log("[var browser] replace moved package " + addUid + " (" + stale.Path + " -> " + item3 + ")");
-                            UnregisterPackage(stale);
-                            flag = true;
+                            // 0.18.27: 同 uid 重复包不再“注销旧的、注册新的”来回替换——
+                            // 那样包对象会被反复销毁重建，列表按钮持有的 Package 引用随之失效，
+                            // 表现就是点 A 时 B 的状态乱跳/变白。这里保留先注册的那份，只记警告。
+                            LogUtil.LogWarning("[var browser] duplicate package uid " + addUid + ", keeping " + stale.Path + ", ignoring " + item3);
+                            continue;
                         }
                         RegisterPackage(item3, clean);
                         flag = true;
@@ -545,16 +544,29 @@ namespace var_browser
 			//v0.18.7: 时间戳挪到扫描真正结束再写（StartScanCo 末尾）。
 			//写在扫描开始前，列表可能在「旧包已注销、新包未注册」的中间态重建并缓存下来。
 
-			s_InstalledCount = 0;
-			foreach (var item in packagesByUid)
-			{
-                if (item.Value.IsInstalled())
-                {
-					s_InstalledCount++;
-				}
-			}
+			// 0.18.27: 数量统一由 StartScanCo 扫描完成后重算，这里不再按旧索引算，
+			// 否则每次 Refresh 都会先显示一次中间值（93 跳 100）。
 		}
 		public static int s_InstalledCount=0;
+
+		// 0.18.27: 统一重算安装包数量。扫描是协程，只在 Refresh 同步段算一次会显示中间值。
+		public static void RecalculateInstalledCount()
+		{
+			// 0.18.27: 直接按文件系统统计 AddonPackages 下的 .var 数量，
+			// 不再遍历 packagesByUid —— 扫描协程进行中时那个字典会变，数字就会来回跳。
+			int count = 0;
+			try
+			{
+				if (Directory.Exists("AddonPackages"))
+				{
+					count = Directory.GetFiles("AddonPackages", "*.var", SearchOption.AllDirectories).Length;
+				}
+			}
+			catch
+			{
+			}
+			s_InstalledCount = count;
+		}
 
 		static void ScanAndRegister(VarPackage varPackage, bool skipUncached = false)
 		{
@@ -685,6 +697,8 @@ namespace var_browser
 			}
 			//v0.18.7: 扫描（含注册）全部完成后才允许列表看到新的刷新时间。
 			lastPackageRefreshTime = DateTime.Now;
+			// 0.18.27: 扫描完成后再算一次安装包数量，避免显示扫描中间值
+			RecalculateInstalledCount();
 			//不管有没有变化都刷新一下，因为可能文件没有移动，只是favorite或者autoinstall状态变了
 			MessageKit.post(MessageDef.FileManagerRefresh);
 		}

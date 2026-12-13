@@ -229,6 +229,8 @@ namespace var_browser
                 //刷新自己，这里会发事件出来
                 var_browser.FileManager.Refresh();
             }
+            // 0.18.27: 安装/卸载后立即刷新按钮状态，不等扫描完成的消息（点一次就变蓝）
+            RefreshInstallStatus();
         }
         public void EnsureInstalled()
         {
@@ -297,7 +299,7 @@ namespace var_browser
         {
             LogUtil.Log("OnInstalled " + b+" "+ fullPath);
             bool flag = false;
-            FileEntry fileEntry = FileManager.GetFileEntry(fullPath, true);//不带AllPackages路径的
+            FileEntry fileEntry = FileManager.GetFileEntry(ResolveLookupPath(), true);//自动在 AllPackages/AddonPackages 间切换
             if (fileEntry != null && (fileEntry is VarFileEntry))
             {
                 var entry = fileEntry as VarFileEntry;
@@ -343,6 +345,8 @@ namespace var_browser
                 //刷新自己，这里会发事件出来
                 var_browser.FileManager.Refresh();
             }
+            // 0.18.27: 安装/卸载后立即刷新按钮状态，不等扫描完成的消息（点一次就变蓝）
+            RefreshInstallStatus();
         }
 
 
@@ -363,6 +367,8 @@ namespace var_browser
             CancelInvoke("ResetUninstallConfirm");
             RestoreBrowserTitle();
             uninstallConfirming = false;
+            // 0.18.27: 按钮是池化复用的，先清掉上一条的选中态，避免“点 A 后 B 显示成选中”
+            Unselect();
             altIcon.texture = null;
             rectTransform = GetComponent<RectTransform>();
             browser = b;
@@ -426,6 +432,9 @@ namespace var_browser
                 favoriteToggle.gameObject.SetActive(false);
 
                 useFileAsTemplateToggle.gameObject.SetActive(false);
+
+                // 0.18.27: 场景/服装列表也要按当前条目重算颜色，避免池化复用残留上一条的“已安装”蓝
+                RefreshInstallStatus();
             }
             else
             {
@@ -475,16 +484,18 @@ namespace var_browser
             }
             else
             {
-                //插件安装之后，路径变化了
-                if (fullPath.StartsWith("AllPackages"))
+                //插件安装之后，路径可能变了：用局部变量换一次路径再查，
+                //绝不能再改写成员 fullPath —— 否则按钮池复用时会串到别的条目上
+                string lookupPath = fullPath;
+                if (lookupPath.StartsWith("AllPackages"))
                 {
-                    fullPath = "AddonPackages" + fullPath.Substring("AllPackages".Length);
+                    lookupPath = "AddonPackages" + lookupPath.Substring("AllPackages".Length);
                 }
-                else if (fullPath.StartsWith("AddonPackages"))
+                else if (lookupPath.StartsWith("AddonPackages"))
                 {
-                    fullPath = "AllPackages" + fullPath.Substring("AddonPackages".Length);
+                    lookupPath = "AllPackages" + lookupPath.Substring("AddonPackages".Length);
                 }
-                fileEntry = var_browser.FileManager.GetFileEntry(fullPath, true);
+                fileEntry = var_browser.FileManager.GetFileEntry(lookupPath, true);
                 if (fileEntry != null)
                 {
                     isInstalled = fileEntry.IsInstalled();
@@ -493,7 +504,11 @@ namespace var_browser
                 }
                 else
                 {
-                    isInstalled = false;
+                    // 0.18.27: 安装触发的刷新会先清空全局索引，这期间其他按钮查不到条目。
+                    // 查不到就保留当前状态，不能武断刷成“未安装”的白色。
+                    favoriteToggle.onValueChanged.AddListener(OnFavoriteChange);
+                    useFileAsTemplateToggle.onValueChanged.AddListener(OnSetAutoInstall);
+                    return;
                 }
             }
 
@@ -523,6 +538,30 @@ namespace var_browser
                 return;
             }
             this.buttonImage.color = Color.white;
+        }
+
+        // 0.18.27: 安装/卸载后 fullPath 可能还指向旧根目录（AllPackages <-> AddonPackages），
+        // 查询时自动换一次路径，但绝不写回成员 fullPath（避免按钮池复用串状态）。
+        string ResolveLookupPath()
+        {
+            if (var_browser.FileManager.GetFileEntry(fullPath, true) != null)
+            {
+                return fullPath;
+            }
+            string other = null;
+            if (fullPath.StartsWith("AllPackages"))
+            {
+                other = "AddonPackages" + fullPath.Substring("AllPackages".Length);
+            }
+            else if (fullPath.StartsWith("AddonPackages"))
+            {
+                other = "AllPackages" + fullPath.Substring("AddonPackages".Length);
+            }
+            if (other != null && var_browser.FileManager.GetFileEntry(other, true) != null)
+            {
+                return other;
+            }
+            return fullPath;
         }
 
         static VarPackage GetPackageOfEntry(FileEntry fileEntry)
@@ -592,7 +631,7 @@ namespace var_browser
 
         public void OnUninstallClick()
         {
-            FileEntry fileEntry = var_browser.FileManager.GetFileEntry(fullPath, true);
+            FileEntry fileEntry = var_browser.FileManager.GetFileEntry(ResolveLookupPath(), true);
             VarPackage pkg = GetPackageOfEntry(fileEntry);
             if (pkg == null)
             {

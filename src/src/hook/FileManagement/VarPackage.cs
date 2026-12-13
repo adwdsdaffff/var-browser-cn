@@ -1001,16 +1001,35 @@ namespace var_browser
 						// P0: 命中缓存前先校验 .var 的 Size 与时间戳，文件被替换后不能继续用旧缓存
 						// 0.15 及更早写出的缓存没有这两个字段，读出来是 0：先按旧行为信任一次，顺手把字段补写回去，
 						// 否则升级后第一次启动会把所有包重新解压扫一遍（几千个包时非常慢）
+						long actualWriteTimeUtc = LastWriteTime.ToFileTimeUtc();
 						bool legacyCache = vp != null && vp.FileEntryNames != null && vp.PackageSize == 0L && vp.PackageWriteTimeUtc == 0L;
-						bool cacheMatches = vp != null && vp.FileEntryNames != null
-							&& (legacyCache || (vp.PackageSize == Size && vp.PackageWriteTimeUtc == LastWriteTime.ToFileTimeUtc()));
+						// 0.18.27: 旧缓存写的是本地 FileTime（比 UTC 多一个时区偏移），
+						// size 一致且时间差在 ±14 小时内视为旧格式，升级写回，不再每次重扫。
+						bool legacyTimezoneCache = !legacyCache && vp != null && vp.FileEntryNames != null
+							&& vp.PackageSize == Size
+							&& Math.Abs(vp.PackageWriteTimeUtc - actualWriteTimeUtc) <= 14L * 3600L * 10000000L;
+						// 0.18.27: 缓存的写入时间在不同版本/时区下不可靠（旧版存的是本地 FileTime），
+						// 改用文件系统时间判断：缓存 json 比 .var 新才信任；包更新后 .var 更新，
+						// 缓存自然失效、自动重扫，不需要手动删缓存。
+						bool cacheFileNewer = false;
+						try
+						{
+							FileInfo cacheInfo = new FileInfo(cacheJson);
+							FileInfo varInfo = new FileInfo(Path);
+							cacheFileNewer = cacheInfo.Exists && varInfo.Exists && cacheInfo.LastWriteTimeUtc >= varInfo.LastWriteTimeUtc;
+						}
+						catch
+						{
+						}
+						bool cacheMatches = vp != null && vp.FileEntryNames != null && cacheFileNewer
+							&& (legacyCache || legacyTimezoneCache || (Size > 0L && vp.PackageSize == Size));
 						if (!cacheMatches)
 						{
 							LogUtil.Log("var_browser: package cache stale, rescanning " + Path);
 						}
 						else
 						{
-							if (legacyCache)
+							if (legacyCache || legacyTimezoneCache)
 							{
 								UpgradeCacheValidation(vp, cacheJson);
 							}
@@ -1429,6 +1448,12 @@ namespace var_browser
 			//否则旧对象还挂着这个文件的流，后续扫描/卸载可能读到移动前的旧路径状态。
 			CloseZipFile();
 			File.Move(this.Path, linkvar);
+			// 0.18.27: 立刻更新 Path/RelativePath，IsInstalled() 不再看旧路径（按钮点一次就变蓝）
+			this.Path = linkvar.Replace('\\', '/');
+			if (this.Path.StartsWith("AddonPackages/"))
+			{
+				this.RelativePath = this.Path.Substring("AddonPackages/".Length);
+			}
 			FileInfo info = new FileInfo(linkvar);
 			if (info != null)
 				info.Refresh();
@@ -1454,6 +1479,12 @@ namespace var_browser
 			//Fix 1: 同 InstallSelf，移动前释放文件句柄
 			CloseZipFile();
 			File.Move(this.Path, linkvar);
+			// 0.18.27: 同步更新路径，卸载后 IsInstalled() 立即变 false
+			this.Path = linkvar.Replace('\\', '/');
+			if (this.Path.StartsWith("AllPackages/"))
+			{
+				this.RelativePath = this.Path.Substring("AllPackages/".Length);
+			}
 			FileInfo info = new FileInfo(linkvar);
             if (info != null)
                 info.Refresh();
