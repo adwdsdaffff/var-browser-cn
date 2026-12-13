@@ -11,7 +11,7 @@
 
 - 已安装包数量改为直接按文件系统统计（`AddonPackages` 下的 `.var` 数量）：
   原来遍历 `packagesByUid`，而扫描是异步协程，字典在扫描中会变，
-  点「全部卸载」后数量会 93 → 100 来回跳。
+  点「全部卸载」后数量会来回跳。
 - 「全部卸载」行为不变：只移走非 AutoInstall 的包，AutoInstall 的包和标记都保留。
   日志记录 `uninstall all: removed X, kept auto-install Y`。
 
