@@ -38,6 +38,10 @@ namespace var_browser
         }
 
 		protected static Dictionary<string, VarPackage> packagesByPath;
+		// 0.18.28: 索引与包内 zip 访问统一用这把锁。后台线程（纹理/AssetBundle 加载）
+		// 会读 packagesByUid / packagesByPath / uidToVarFileEntry，主线程扫描在写；
+		// 单锁可重入，避免并发读写 Dictionary 导致条目丢失/异常。
+		internal static readonly object IndexLock = new object();
 
 		protected static Dictionary<string, VarPackageGroup> packageGroups;
 		protected static HashSet<VarFileEntry> allVarFileEntries;
@@ -148,6 +152,11 @@ namespace var_browser
 
 		protected static VarPackage RegisterPackage(string vpath,bool clean=false)
 		{
+			lock (IndexLock) { return RegisterPackageLocked(vpath, clean); }
+		}
+		static VarPackage RegisterPackageLocked(string vpath,bool clean=false)
+		{
+			s_ContentVersion++;
             if (debug)
             {
 				LogUtil.Log("RegisterPackage " + vpath);
@@ -258,11 +267,23 @@ namespace var_browser
 			{
 				moveToPath += "(clone)";
 			}
-			File.Move(vpath, moveToPath);
+			try
+			{
+				File.Move(vpath, moveToPath);
+			}
+			catch (Exception ex)
+			{
+				LogUtil.LogWarning("[var browser] move to invalid failed: " + vpath + " -> " + moveToPath + " : " + ex.Message);
+			}
 		}
 
 		public static void UnregisterPackage(VarPackage vp)
 		{
+			lock (IndexLock) { UnregisterPackageLocked(vp); }
+		}
+		static void UnregisterPackageLocked(VarPackage vp)
+		{
+			s_ContentVersion++;
 			LogUtil.Log("UnregisterPackage " + vp.Path);
 			if (vp != null)
 			{
@@ -342,6 +363,11 @@ namespace var_browser
 		//}
 		protected static void ClearAll()
 		{
+			lock (IndexLock) { ClearAllLocked(); }
+		}
+		static void ClearAllLocked()
+		{
+			s_ContentVersion++;
 			// P0: 先判空再遍历，避免 packagesByUid 为 null 时抛 NullReferenceException
 			if (packagesByUid != null)
 			{
@@ -375,6 +401,7 @@ namespace var_browser
 
 		public static void Refresh(bool init = false,bool clean=false,bool removeOldVersion=false,bool skipUncached=false)
 		{
+			s_ContentVersion++;
 #if DEBUG
 			string stackTrace = new System.Diagnostics.StackTrace().ToString();
 			LogUtil.LogWarning("Refresh " + stackTrace);
@@ -496,13 +523,41 @@ namespace var_browser
                     {
                         string addUid = packagePathToUid(item3).Trim();
                         VarPackage stale;
-                        if (packagesByUid.TryGetValue(addUid, out stale))
+                        if (packagesByUid.TryGetValue(addUid, out stale) && stale != null)
                         {
-                            // 0.18.27: 同 uid 重复包不再“注销旧的、注册新的”来回替换——
-                            // 那样包对象会被反复销毁重建，列表按钮持有的 Package 引用随之失效，
-                            // 表现就是点 A 时 B 的状态乱跳/变白。这里保留先注册的那份，只记警告。
-                            LogUtil.LogWarning("[var browser] duplicate package uid " + addUid + ", keeping " + stale.Path + ", ignoring " + item3);
-                            continue;
+                            // 0.18.27: 同 uid 重复包不再无条件“注销旧的、注册新的”。
+                            // 0.18.28: 但也不能永远保留先注册的那份——先注册的可能是 AllPackages 的旧包。
+                            // 按 AutoInstall > AddonPackages > 外观 > 插件 > 姿势 > 资产 > mtime 选一份，
+                            // 只有新路径优先级更高（或旧文件已不存在）才替换，否则跳过。
+                            bool staleExists = false;
+                            try { staleExists = File.Exists(stale.Path); } catch { }
+                            int oldScore = DuplicatePackagePriority(stale.Path, addUid);
+                            int newScore = DuplicatePackagePriority(item3, addUid);
+                            bool preferNew;
+                            if (!staleExists)
+                            {
+                                preferNew = true;
+                            }
+                            else if (newScore != oldScore)
+                            {
+                                preferNew = newScore > oldScore;
+                            }
+                            else
+                            {
+                                long oldTime = 0;
+                                long newTime = 0;
+                                try { oldTime = File.GetLastWriteTimeUtc(stale.Path).Ticks; } catch { }
+                                try { newTime = File.GetLastWriteTimeUtc(item3).Ticks; } catch { }
+                                preferNew = newTime > oldTime;
+                            }
+                            if (!preferNew)
+                            {
+                                LogUtil.LogWarning("[var browser] duplicate package uid " + addUid + ", keeping " + stale.Path + ", ignoring " + item3);
+                                continue;
+                            }
+                            LogUtil.Log("[var browser] duplicate package uid " + addUid + ", prefer " + item3 + " over " + stale.Path);
+                            UnregisterPackage(stale);
+                            flag = true;
                         }
                         RegisterPackage(item3, clean);
                         flag = true;
@@ -549,6 +604,12 @@ namespace var_browser
 		}
 		public static int s_InstalledCount=0;
 
+		// 0.18.28: FindVarFilesRegex 的目录/通配符查询结果缓存。
+		// 每次打开服装/场景列表都要遍历十几万条目；缓存后同一列表重复打开直接取。
+		static Dictionary<string, List<FileEntry>> s_FindCache = new Dictionary<string, List<FileEntry>>();
+		static int s_FindCacheVersion = -1;
+		static int s_ContentVersion = 0;
+
 		// 0.18.27: 统一重算安装包数量。扫描是协程，只在 Refresh 同步段算一次会显示中间值。
 		public static void RecalculateInstalledCount()
 		{
@@ -568,7 +629,49 @@ namespace var_browser
 			s_InstalledCount = count;
 		}
 
+		// 0.18.28: 包安装/卸载移动后，packagesByPath 的 key 要跟着换，
+		// 否则 GetPackage(path) 查不到新路径，卸载/加载前会误判。
+		public static void ReindexPackagePath(string oldPath, VarPackage pkg)
+		{
+			s_ContentVersion++;
+			if (pkg == null || packagesByPath == null) return;
+			try
+			{
+				if (!string.IsNullOrEmpty(oldPath)) packagesByPath.Remove(oldPath);
+				packagesByPath[pkg.Path] = pkg;
+			}
+			catch (Exception ex)
+			{
+				LogUtil.LogWarning("[var browser] ReindexPackagePath failed: " + ex.Message);
+			}
+		}
+
+		// 0.18.28: 重复 uid 时选哪一份：AutoInstall > AddonPackages > 外观 > 插件 > 姿势 > 资产，平局看 mtime。
+		static int DuplicatePackagePriority(string path, string uid)
+		{
+			int score = 0;
+			try
+			{
+				if (FileEntry.AutoInstallLookup != null && FileEntry.AutoInstallLookup.Contains(uid)) score += 1000;
+			}
+			catch
+			{
+			}
+			if (path.StartsWith("AddonPackages/")) score += 500;
+			string[] cats = new string[] { "外观", "插件", "姿势", "资产" };
+			int[] weights = new int[] { 100, 80, 60, 40 };
+			for (int i = 0; i < cats.Length; i++)
+			{
+				if (path.IndexOf("/" + cats[i] + "/", StringComparison.Ordinal) >= 0) score += weights[i];
+			}
+			return score;
+		}
+
 		static void ScanAndRegister(VarPackage varPackage, bool skipUncached = false)
+		{
+			lock (IndexLock) { ScanAndRegisterLocked(varPackage, skipUncached); }
+		}
+		static void ScanAndRegisterLocked(VarPackage varPackage, bool skipUncached = false)
 		{
 			varPackage.Scan(skipUncached);
             
@@ -1451,6 +1554,10 @@ namespace var_browser
 
 		public static VarPackage GetPackage(string packageUidOrPath)
 		{
+			lock (IndexLock) { return GetPackageLocked(packageUidOrPath); }
+		}
+		static VarPackage GetPackageLocked(string packageUidOrPath)
+		{
 			VarPackage value = null;
 			Match match;
 			if ((match = Regex.Match(packageUidOrPath, "^([^\\.]+\\.[^\\.]+)\\.latest$")).Success)
@@ -1602,38 +1709,62 @@ namespace var_browser
 		public static void FindVarFilesRegex(string dir, string regex, List<FileEntry> foundFiles)
 		{
 			dir = CleanDirectoryPath(dir);
-			if (allVarFileEntries != null)
+			// 0.18.28: 结果按 dir+regex 缓存，Refresh/安装/卸载/路径变化时版本号自增使缓存失效。
+			// 原来每次打开列表都要遍历全部已物化条目 + 未物化包的缓存条目名。
+			lock (IndexLock)
 			{
-				foreach (VarFileEntry allVarFileEntry in allVarFileEntries)
+				if (s_FindCacheVersion != s_ContentVersion)
 				{
-					if (allVarFileEntry.InternalPath.StartsWith(dir) && Regex.IsMatch(allVarFileEntry.Name, regex, RegexOptions.IgnoreCase))
+					s_FindCache.Clear();
+					s_FindCacheVersion = s_ContentVersion;
+				}
+				string cacheKey = dir + "|" + regex;
+				List<FileEntry> cached;
+				if (s_FindCache.TryGetValue(cacheKey, out cached))
+				{
+					for (int ci = 0; ci < cached.Count; ci++) foundFiles.Add(cached[ci]);
+					return;
+				}
+				List<FileEntry> result = new List<FileEntry>();
+				if (allVarFileEntries != null)
+				{
+					foreach (VarFileEntry allVarFileEntry in allVarFileEntries)
 					{
-						foundFiles.Add(allVarFileEntry);
+						if (allVarFileEntry.InternalPath.StartsWith(dir) && Regex.IsMatch(allVarFileEntry.Name, regex, RegexOptions.IgnoreCase))
+						{
+							result.Add(allVarFileEntry);
+						}
 					}
 				}
-			}
-			//C: 缓存命中、还没建条目的包，按名字直接匹配，命中才建条目
-			if (packagesByUid != null)
-			{
-				foreach (VarPackage vp in packagesByUid.Values)
+				//C: 缓存命中、还没建条目的包，按名字直接匹配，命中才建条目
+				if (packagesByUid != null)
 				{
-					if (vp.EntriesMaterialized) continue;
-					int count = vp.CachedEntryCount;
-					for (int i = 0; i < count; i++)
+					foreach (VarPackage vp in packagesByUid.Values)
 					{
-						string name = vp.CachedEntryName(i);
-						if (name == null || !name.StartsWith(dir)) continue;
-						int slash = name.LastIndexOf('/');
-						string baseName = slash >= 0 ? name.Substring(slash + 1) : name;
-						if (!Regex.IsMatch(baseName, regex, RegexOptions.IgnoreCase)) continue;
-						VarFileEntry entry = vp.FindEntry(name);
-						if (entry != null) foundFiles.Add(entry);
+						if (vp.EntriesMaterialized) continue;
+						int count = vp.CachedEntryCount;
+						for (int i = 0; i < count; i++)
+						{
+							string name = vp.CachedEntryName(i);
+							if (name == null || !name.StartsWith(dir)) continue;
+							int slash = name.LastIndexOf('/');
+							string baseName = slash >= 0 ? name.Substring(slash + 1) : name;
+							if (!Regex.IsMatch(baseName, regex, RegexOptions.IgnoreCase)) continue;
+							VarFileEntry entry = vp.FindEntryFromCache(name);
+							if (entry != null) result.Add(entry);
+						}
 					}
 				}
+				s_FindCache[cacheKey] = result;
+				for (int ci = 0; ci < result.Count; ci++) foundFiles.Add(result[ci]);
 			}
 		}
 
 		public static bool FileExists(string path, bool onlySystemFiles = false, bool restrictPath = false)
+		{
+			lock (IndexLock) { return FileExistsLocked(path, onlySystemFiles, restrictPath); }
+		}
+		static bool FileExistsLocked(string path, bool onlySystemFiles = false, bool restrictPath = false)
 		{
 			if (path != null && path != string.Empty)
 			{
@@ -1668,6 +1799,10 @@ namespace var_browser
 		}
 
 		public static bool IsFileInPackage(string path)
+		{
+			lock (IndexLock) { return IsFileInPackageLocked(path); }
+		}
+		static bool IsFileInPackageLocked(string path)
 		{
 			string key = CleanFilePath(path);
 			if (uidToVarFileEntry != null && uidToVarFileEntry.ContainsKey(key))
@@ -1724,6 +1859,10 @@ namespace var_browser
 
 		public static FileEntry GetFileEntry(string path, bool restrictPath = false)
 		{
+			lock (IndexLock) { return GetFileEntryLocked(path, restrictPath); }
+		}
+		static FileEntry GetFileEntryLocked(string path, bool restrictPath = false)
+		{
 			FileEntry fileEntry = GetVarFileEntry(path);
 			if (fileEntry == null)
 			{
@@ -1748,6 +1887,10 @@ namespace var_browser
 
 		public static VarFileEntry GetVarFileEntry(string path)
 		{
+			lock (IndexLock) { return GetVarFileEntryLocked(path); }
+		}
+		static VarFileEntry GetVarFileEntryLocked(string path)
+		{
 			string key = CleanFilePath(path);
 			VarFileEntry value = null;
 			if (uidToVarFileEntry != null && uidToVarFileEntry.TryGetValue(key, out value))
@@ -1769,6 +1912,10 @@ namespace var_browser
 		/// </summary>
 		static bool TryResolveEntry(string path, out VarFileEntry entry)
 		{
+			lock (IndexLock) { return TryResolveEntryLocked(path, out entry); }
+		}
+		static bool TryResolveEntryLocked(string path, out VarFileEntry entry)
+		{
 			entry = null;
 			if (string.IsNullOrEmpty(path)) return false;
 			int split = path.IndexOf(":/");
@@ -1779,7 +1926,7 @@ namespace var_browser
 			if (packagesByUid != null) packagesByUid.TryGetValue(head, out vp);
 			if (vp == null && packagesByPath != null) packagesByPath.TryGetValue(head, out vp);
 			if (vp == null) return false;
-			entry = vp.FindEntry(internalPath);
+			entry = vp.FindEntryFromCache(internalPath);
 			return entry != null;
 		}
 
@@ -2015,21 +2162,35 @@ namespace var_browser
 
 		public static IEnumerator ReadAllBytesCoroutine(FileEntry fe, byte[] result)
 		{
+			Exception error = null;
 			Thread loadThread = new Thread((ThreadStart)delegate
 			{
-				byte[] buffer = new byte[32768];
-				using (FileEntryStream fileEntryStream = OpenStream(fe))
+				try
 				{
-					using (MemoryStream destination = new MemoryStream(result))
+					byte[] buffer = new byte[32768];
+					using (FileEntryStream fileEntryStream = OpenStream(fe))
+					using (MemoryStream destination = new MemoryStream())
 					{
 						StreamUtils.Copy(fileEntryStream.Stream, destination, buffer);
+						int len = (int)Math.Min(destination.Length, result.Length);
+						destination.Position = 0;
+						destination.Read(result, 0, len);
 					}
 				}
+				catch (Exception ex)
+				{
+					error = ex;
+				}
 			});
+			loadThread.IsBackground = true;
 			loadThread.Start();
 			while (loadThread.IsAlive)
 			{
 				yield return null;
+			}
+			if (error != null)
+			{
+				LogUtil.LogWarning("[var browser] ReadAllBytesCoroutine failed: " + error.Message);
 			}
 		}
 

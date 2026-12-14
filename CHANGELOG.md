@@ -7,6 +7,19 @@
 对外发布版本为 **0.16**，一次性包含下面三节的全部改动；`0.15.1 / 0.15.2 / 0.15.3` 是 0.16 的
 内部迭代编号，保留下来便于按批次回溯问题。
 
+## 0.18.28（稳定性与性能：异常处理 / 线程安全 / 按需条目）
+
+本版没有新功能，全部是稳定性与性能修复：
+
+- **文件操作异常处理**：`File.Move` 在安装、卸载、全部卸载、`SystemFileEntry`、移入 `InvalidPackages` 时都包 try/catch，失败写日志后继续，不再中断整批操作。
+- **索引一致性**：包安装/卸载移动后同步更新 `packagesByPath`（`ReindexPackagePath`），消除同路径重复注册的警告。
+- **包指纹**：改为所有 `.var` 的「相对路径 + 大小 + mtime(UTC)」FNV 哈希；子目录里替换包不再因顶层目录 mtime 不变而被跳过扫描。
+- **重复 uid 选择**：按 AutoInstall > AddonPackages > 外观 > 插件 > 姿势 > 资产 > mtime 保留一份，旧文件不存在或新路径优先级更高时才替换。
+- **线程安全**：后台线程（纹理/AssetBundle 加载）与扫描共用 `FileManager.IndexLock`；`VarFileEntryStream` 每次打开独立 `ZipFile`，不再与主线程共用同一个 zip。
+- **按需条目构造**：`FindEntryFromCache` 只为访问到的 `internalPath` 建 `VarFileEntry`，打开列表/查询不再展开整包；`FindVarFilesRegex` 结果按目录+通配符缓存，Refresh/安装/卸载后失效。
+- **全部卸载后台化**：遍历与文件移动放到后台线程，刷新回到主线程，避免 UI 整段卡住。
+- **其他**：`ReadAllBytesCoroutine` 补线程异常捕获/`IsBackground`/动态容量；`OnDestroy` 保存加异常保护；`OnClick`/`OnInstalled` 日志降为 Verbose。
+
 ## 0.18.27（安装包数量显示修复）
 
 - 已安装包数量改为直接按文件系统统计（`AddonPackages` 下的 `.var` 数量）：

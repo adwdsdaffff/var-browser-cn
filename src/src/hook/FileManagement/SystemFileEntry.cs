@@ -1,4 +1,5 @@
-﻿using System.IO;
+using System;
+using System.IO;
 using UnityEngine;
 using System.Collections.Generic;
 
@@ -149,8 +150,16 @@ namespace var_browser
 						if (!Directory.Exists(dir))
 							Directory.CreateDirectory(dir);
 
-						File.Move(repoPath, installPath);
-						return true;
+						try
+						{
+							File.Move(repoPath, installPath);
+							return true;
+						}
+						catch (Exception ex)
+						{
+							LogUtil.LogWarning("[var browser] SystemFileEntry install failed: " + repoPath + " -> " + installPath + " : " + ex.Message);
+							return false;
+						}
 					}
 					else
 					{
@@ -190,8 +199,16 @@ namespace var_browser
                         if (!Directory.Exists(dir))
                             Directory.CreateDirectory(dir);
 
-                        File.Move(installPath, repoPath);
-						return true;
+                        try
+                        {
+                            File.Move(installPath, repoPath);
+                            return true;
+                        }
+                        catch (Exception ex)
+                        {
+                            LogUtil.LogWarning("[var browser] SystemFileEntry uninstall failed: " + installPath + " -> " + repoPath + " : " + ex.Message);
+                            return false;
+                        }
                     }
                     else
                     {

@@ -577,6 +577,9 @@ namespace var_browser
 		Dictionary<string, string> m_ClothingTagMap;
 		Dictionary<string, string> m_HairTagMap;
 		Dictionary<string, int> m_EntryIndex;
+		// 0.18.28: 按需单条构造用的条目缓存与名字索引（不展开整包）
+		Dictionary<string, VarFileEntry> m_EntryCache;
+		Dictionary<string, int> m_LazyNameIndex;
 
 		public List<VarFileEntry> FileEntries
 		{
@@ -615,6 +618,10 @@ namespace var_browser
 		/// <summary>按包内路径查条目，必要时现场建出全部条目并建索引。</summary>
 		public VarFileEntry FindEntry(string internalPath)
 		{
+			lock (FileManager.IndexLock) { return FindEntryLocked(internalPath); }
+		}
+		VarFileEntry FindEntryLocked(string internalPath)
+		{
 			if (internalPath == null) return null;
 			EnsureFileEntries();
 			if (m_EntryIndex == null)
@@ -626,17 +633,93 @@ namespace var_browser
 			return m_EntryIndex.TryGetValue(internalPath, out index) ? m_FileEntries[index] : null;
 		}
 
+		/// <summary>
+		/// 0.18.28: 按需单条构造。已物化则走 FindEntry；未物化时只从缓存数组里取这一条，
+		/// 不展开整包。同一 internalPath 始终返回同一个对象（m_EntryCache 复用）。
+		/// </summary>
+		public VarFileEntry FindEntryFromCache(string internalPath)
+		{
+			if (internalPath == null) return null;
+			lock (FileManager.IndexLock)
+			{
+				if (m_FileEntries != null)
+				{
+					return FindEntryLocked(internalPath);
+				}
+				if (m_EntryCache != null)
+				{
+					VarFileEntry cached;
+					if (m_EntryCache.TryGetValue(internalPath, out cached))
+					{
+						return cached;
+					}
+				}
+				SerializableVarPackage payload = m_LazyPayload;
+				if (payload == null || payload.FileEntryNames == null)
+				{
+					return FindEntryLocked(internalPath);
+				}
+				if (m_LazyNameIndex == null)
+				{
+					m_LazyNameIndex = new Dictionary<string, int>(payload.FileEntryNames.Count);
+					for (int i = 0; i < payload.FileEntryNames.Count; i++)
+					{
+						m_LazyNameIndex[payload.FileEntryNames[i]] = i;
+					}
+				}
+				int idx;
+				if (!m_LazyNameIndex.TryGetValue(internalPath, out idx))
+				{
+					return null;
+				}
+				if (payload.FileEntrySizes == null || payload.FileEntryLastWriteTimes == null
+					|| idx >= payload.FileEntrySizes.Count || idx >= payload.FileEntryLastWriteTimes.Count)
+				{
+					return FindEntryLocked(internalPath);
+				}
+				DateTime time;
+				try
+				{
+					time = ParseCachedFileTime(payload.FileEntryLastWriteTimes[idx]);
+				}
+				catch
+				{
+					return FindEntryLocked(internalPath);
+				}
+				VarFileEntry entry = new VarFileEntry(this, internalPath, time, payload.FileEntrySizes[idx]);
+				if (m_EntryCache == null)
+				{
+					m_EntryCache = new Dictionary<string, VarFileEntry>();
+				}
+				m_EntryCache[internalPath] = entry;
+				return entry;
+			}
+		}
+
 		void EnsureFileEntries()
+		{
+			lock (FileManager.IndexLock) { EnsureFileEntriesLocked(); }
+		}
+		void EnsureFileEntriesLocked()
 		{
 			if (m_FileEntries == null) m_FileEntries = new List<VarFileEntry>();
 			SerializableVarPackage payload = m_LazyPayload;
 			if (payload == null) return;
 			m_LazyPayload = null;
+			m_LazyNameIndex = null;
 			if (payload.FileEntryNames == null) return;
 			for (int i = 0; i < payload.FileEntryNames.Count; i++)
 			{
 				string item = payload.FileEntryNames[i];
-				VarFileEntry entry = new VarFileEntry(this, item, ParseCachedFileTime(payload.FileEntryLastWriteTimes[i]), payload.FileEntrySizes[i]);
+				VarFileEntry entry;
+				if (m_EntryCache == null || !m_EntryCache.TryGetValue(item, out entry))
+				{
+					entry = new VarFileEntry(this, item, ParseCachedFileTime(payload.FileEntryLastWriteTimes[i]), payload.FileEntrySizes[i]);
+					if (m_EntryCache != null)
+					{
+						m_EntryCache[item] = entry;
+					}
+				}
 				m_FileEntries.Add(entry);
 				if (item == "meta.json") metaEntry = entry;
 			}
@@ -969,6 +1052,8 @@ namespace var_browser
 			FileEntries = new List<VarFileEntry>();
 			m_LazyPayload = null;
 			m_EntryIndex = null;
+			m_EntryCache = null;
+			m_LazyNameIndex = null;
 			m_ClothingTagMap = null;
 			m_HairTagMap = null;
 			//ClothingFileEntries = new List<VarFileEntry>();
@@ -1429,6 +1514,10 @@ namespace var_browser
 		}
 		public bool InstallSelf()
 		{
+			lock (FileManager.IndexLock) { return InstallSelfLocked(); }
+		}
+		bool InstallSelfLocked()
+		{
 			if (!this.Path.StartsWith("AllPackages/")) return false;
 
 			string linkvar ="AddonPackages"+ this.Path.Substring("AllPackages".Length);
@@ -1447,19 +1536,34 @@ namespace var_browser
 			//Fix 1: 移动前先关掉我们自己持有的 zip 句柄。
 			//否则旧对象还挂着这个文件的流，后续扫描/卸载可能读到移动前的旧路径状态。
 			CloseZipFile();
-			File.Move(this.Path, linkvar);
+			string oldPath = this.Path;
+			try
+			{
+				File.Move(this.Path, linkvar);
+			}
+			catch (Exception ex)
+			{
+				LogUtil.LogWarning("[var browser] install move failed: " + this.Path + " -> " + linkvar + " : " + ex.Message);
+				return false;
+			}
 			// 0.18.27: 立刻更新 Path/RelativePath，IsInstalled() 不再看旧路径（按钮点一次就变蓝）
 			this.Path = linkvar.Replace('\\', '/');
 			if (this.Path.StartsWith("AddonPackages/"))
 			{
 				this.RelativePath = this.Path.Substring("AddonPackages/".Length);
 			}
+			// 0.18.28: 同步 packagesByPath 索引，GetPackage(path) 不会查不到新路径
+			FileManager.ReindexPackagePath(oldPath, this);
 			FileInfo info = new FileInfo(linkvar);
 			if (info != null)
 				info.Refresh();
 			return true;
 		}
 		public bool UninstallSelf()
+        {
+			lock (FileManager.IndexLock) { return UninstallSelfLocked(); }
+        }
+		bool UninstallSelfLocked()
         {
 			if (!this.Path.StartsWith("AddonPackages/"))
             {
@@ -1478,13 +1582,24 @@ namespace var_browser
 				Directory.CreateDirectory(dir);
 			//Fix 1: 同 InstallSelf，移动前释放文件句柄
 			CloseZipFile();
-			File.Move(this.Path, linkvar);
+			string oldPath = this.Path;
+			try
+			{
+				File.Move(this.Path, linkvar);
+			}
+			catch (Exception ex)
+			{
+				LogUtil.LogWarning("[var browser] uninstall move failed: " + this.Path + " -> " + linkvar + " : " + ex.Message);
+				return false;
+			}
 			// 0.18.27: 同步更新路径，卸载后 IsInstalled() 立即变 false
 			this.Path = linkvar.Replace('\\', '/');
 			if (this.Path.StartsWith("AllPackages/"))
 			{
 				this.RelativePath = this.Path.Substring("AllPackages/".Length);
 			}
+			// 0.18.28: 同步 packagesByPath 索引
+			FileManager.ReindexPackagePath(oldPath, this);
 			FileInfo info = new FileInfo(linkvar);
             if (info != null)
                 info.Refresh();

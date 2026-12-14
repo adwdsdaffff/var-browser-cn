@@ -144,7 +144,7 @@ namespace var_browser
         }
         public void OnClick()
         {
-            LogUtil.Log("OnClick "+this.fullPath);
+            LogUtil.LogVerbose("OnClick "+this.fullPath);
             if (browser!=null)
             {
                 if (browser.inGame)
@@ -297,7 +297,7 @@ namespace var_browser
 
         public void OnInstalled(bool b)
         {
-            LogUtil.Log("OnInstalled " + b+" "+ fullPath);
+            LogUtil.LogVerbose("OnInstalled " + b+" "+ fullPath);
             bool flag = false;
             FileEntry fileEntry = FileManager.GetFileEntry(ResolveLookupPath(), true);//自动在 AllPackages/AddonPackages 间切换
             if (fileEntry != null && (fileEntry is VarFileEntry))

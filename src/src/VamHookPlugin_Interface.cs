@@ -46,40 +46,85 @@ namespace var_browser
                 }
             }
         }
+        bool m_UninstallAllRunning;
         public void UninstallAll()
         {
-            string[] addonVarPaths = Directory.GetFiles("AddonPackages", "*.var", SearchOption.AllDirectories);
+            // 0.18.28: 遍历/移动放到后台线程，避免「全部卸载」时 UI 卡住；刷新回到主线程做
+            if (m_UninstallAllRunning) return;
+            m_UninstallAllRunning = true;
+            StartCoroutine(UninstallAllRoutine());
+        }
+
+        System.Collections.IEnumerator UninstallAllRoutine()
+        {
             int removed = 0;
             int kept = 0;
-            foreach (var item in addonVarPaths)
+            string moveError = null;
+            HashSet<string> autoInstallSnapshot = FileEntry.AutoInstallLookup != null
+                ? new HashSet<string>(FileEntry.AutoInstallLookup)
+                : new HashSet<string>();
+            System.Threading.Thread worker = new System.Threading.Thread(delegate ()
             {
-                string name = Path.GetFileNameWithoutExtension(item);
-                if (FileEntry.AutoInstallLookup.Contains(name)) { kept++; continue; }
-                if (item.StartsWith("AddonPackages"))
+                try
                 {
-                    string targetPath = "AllPackages" + item.Substring("AddonPackages".Length);
-                    string dir = Path.GetDirectoryName(targetPath);
-                    if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                    if (File.Exists(targetPath)) continue;
-                    File.Move(item, targetPath);
-                    removed++;
+                    string[] addonVarPaths = Directory.GetFiles("AddonPackages", "*.var", SearchOption.AllDirectories);
+                    for (int i = 0; i < addonVarPaths.Length; i++)
+                    {
+                        string item = addonVarPaths[i];
+                        string name = Path.GetFileNameWithoutExtension(item);
+                        if (autoInstallSnapshot.Contains(name)) { kept++; continue; }
+                        if (!item.StartsWith("AddonPackages")) continue;
+                        string targetPath = "AllPackages" + item.Substring("AddonPackages".Length);
+                        string dir = Path.GetDirectoryName(targetPath);
+                        if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                        if (File.Exists(targetPath)) continue;
+                        try
+                        {
+                            File.Move(item, targetPath);
+                            removed++;
+                        }
+                        catch (Exception ex)
+                        {
+                            if (moveError == null) moveError = item + " -> " + targetPath + " : " + ex.Message;
+                        }
+                    }
                 }
-            }
-            MVR.FileManagement.FileManager.Refresh();
-            var_browser.FileManager.Refresh();
-            RemoveEmptyFolder("AddonPackages");
-            // 0.18.27: 移动完立即按文件系统重算；AutoInstall 的包保持原样，标记也不动
-            var_browser.FileManager.RecalculateInstalledCount();
-            string logLine = "[var browser] uninstall all: removed " + removed + ", kept auto-install " + kept;
-            LogUtil.Log(logLine);
+                catch (Exception ex)
+                {
+                    if (moveError == null) moveError = ex.Message;
+                }
+            });
+            worker.IsBackground = true;
+            worker.Start();
+            while (worker.IsAlive) yield return null;
+            worker.Join(1);
+
             try
             {
-                string logDir = "Custom/PluginData/sfishere";
-                if (!Directory.Exists(logDir)) Directory.CreateDirectory(logDir);
-                File.AppendAllText(logDir + "/uninstall.log", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + logLine + "\n");
+                MVR.FileManagement.FileManager.Refresh();
+                var_browser.FileManager.Refresh();
+                RemoveEmptyFolder("AddonPackages");
+                // 0.18.27: 移动完立即按文件系统重算；AutoInstall 的包保持原样，标记也不动
+                var_browser.FileManager.RecalculateInstalledCount();
+                if (moveError != null)
+                {
+                    LogUtil.LogWarning("[var browser] uninstall move failed: " + moveError);
+                }
+                string logLine = "[var browser] uninstall all: removed " + removed + ", kept auto-install " + kept;
+                LogUtil.Log(logLine);
+                try
+                {
+                    string logDir = "Custom/PluginData/sfishere";
+                    if (!Directory.Exists(logDir)) Directory.CreateDirectory(logDir);
+                    File.AppendAllText(logDir + "/uninstall.log", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + logLine + "\n");
+                }
+                catch
+                {
+                }
             }
-            catch
+            finally
             {
+                m_UninstallAllRunning = false;
             }
         }
         public void OpenHubBrowse()

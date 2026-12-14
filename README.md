@@ -2,13 +2,24 @@
 
 VaM（Virt-A-Mate）的 BepInEx 插件，在游戏内浏览与安装 `.var` 包、加载场景/预设、管理 Hub 下载与缺失依赖。
 
-本仓库是对上游 [sFisherE/var_browser](https://github.com/sFisherE/var_browser) `v0.15` 的持续维护分支，当前版本 **0.18.27**，面向中文用户。
+本仓库是对上游 [sFisherE/var_browser](https://github.com/sFisherE/var_browser) `v0.15` 的持续维护分支，当前版本 **0.18.28**，面向中文用户。
 
 ## 安装
 
 1. 关闭 VaM。
-2. 把 `release/v0.18.27/BepInEx` 与 `release/v0.18.27/Custom` 覆盖到 VaM 根目录；已装过旧版的，只覆盖 `BepInEx/plugins/var_browser.dll` 即可。
+2. 把 `release/v0.18.28/BepInEx` 与 `release/v0.18.28/Custom` 覆盖到 VaM 根目录；已装过旧版的，只覆盖 `BepInEx/plugins/var_browser.dll` 即可。
 3. 启动游戏，按 `Ctrl+Shift+V` 打开主窗口。
+
+## 0.18.28 改了什么
+
+本版没有新功能，全部是稳定性与性能修复：
+
+- **异常处理**：安装、卸载、全部卸载、移入 InvalidPackages 的 `File.Move` 都加了异常处理，文件被占用时记录日志后继续，不再中断整批操作。
+- **索引同步**：安装/卸载移动后更新 `packagesByPath`，同路径重复 uid 警告消失。
+- **包指纹**：改为所有 `.var` 的「相对路径 + 大小 + mtime」哈希，子目录里替换包不再被跳过扫描。
+- **重复 uid 规则**：AutoInstall > AddonPackages > 外观 > 插件 > 姿势 > 资产 > mtime。
+- **线程安全**：后台纹理/资源加载与扫描共用索引锁；包内流每次打开独立 `ZipFile`，不再与主线程共用同一个 zip。
+- **性能**：按需单条构造条目、列表查询结果缓存、「全部卸载」放后台线程。
 
 ## 0.18.27 改了什么
 
@@ -41,9 +52,9 @@ VaM（Virt-A-Mate）的 BepInEx 插件，在游戏内浏览与安装 `.var` 包�
 
 | 路径 | 内容 |
 |---|---|
-| `release/v0.18.27/` | 当前发布包（dll、I18N 语言包、README、CHANGELOG） |
-| `release/v0.18.26/` | 上一版发布包 |
-| `release/v0.18.25/` | 更早的发布包 |
+| `release/v0.18.28/` | 当前发布包（dll、I18N 语言包、README、CHANGELOG） |
+| `release/v0.18.27/` | 上一版发布包 |
+| `release/v0.18.26/` | 更早的发布包 |
 | `src/` | 插件源码（C#），基于上游 v0.15 |
 | `build/compile.rsp` | Roslyn 编译响应文件（需本机 VaM 的 Managed 程序集） |
 | `tools/` | 构建/语法检查脚本；`tools/csc` 未随仓库提供，见 `tools/fetch-roslyn.sh` |

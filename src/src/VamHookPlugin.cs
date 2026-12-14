@@ -13,7 +13,7 @@ using UnityEngine.UI;
 namespace var_browser
 {
     //插件描述特性 分别为 插件ID 插件名字 插件版本(必须为数字)
-    [BepInPlugin("vam_var_browser", "var_browser", "0.18.27")]
+    [BepInPlugin("vam_var_browser", "var_browser", "0.18.28")]
     public partial class VamHookPlugin : BaseUnityPlugin //继承BaseUnityPlugin
     {
         private KeyUtil UIKey;
@@ -243,12 +243,24 @@ namespace var_browser
 		}
         void OnDestroy()
         {
-            TagRegistry.Save();//标签频次只在内存里累加，退出时落盘
-            // 0.18.26: 保存用户放的位置，而不是被夹回屏幕后的临时位置
-            Settings.Instance.UIPosition.Value = new Vector2((int)m_DesiredPos.x, (int)m_DesiredPos.y);
-            Settings.Instance.MiniMode.Value = MiniMode;
-
-            this.Config.Save();
+            try
+            {
+                TagRegistry.Save();//标签频次只在内存里累加，退出时落盘
+                if (Settings.Instance != null)
+                {
+                    // 0.18.26: 保存用户放的位置，而不是被夹回屏幕后的临时位置
+                    Settings.Instance.UIPosition.Value = new Vector2((int)m_DesiredPos.x, (int)m_DesiredPos.y);
+                    Settings.Instance.MiniMode.Value = MiniMode;
+                }
+                if (this.Config != null)
+                {
+                    this.Config.Save();
+                }
+            }
+            catch (Exception ex)
+            {
+                LogUtil.LogWarning("[var browser] OnDestroy save failed: " + ex.Message);
+            }
         }
         //硬重启会进来
         void OnSceneLoaded(Scene scene, LoadSceneMode mode)
@@ -463,8 +475,9 @@ namespace var_browser
         static bool s_LegacyCacheCleanupDone;
         static string s_LastPackageFingerprint;
 
-        //A3: 用「.var 数量 + 两个根目录的 mtime」代表包集合是否变化。
-        //只读两次目录 mtime 和一次递归计数，比全量扫描便宜两个数量级。
+        // 0.18.28: 指纹用所有 .var 的「相对路径 + 大小 + mtime(UTC)」算 FNV-1a 哈希。
+        // 原来只看顶层目录 mtime + 数量：子目录里修改/替换包时顶层 mtime 不变、数量不变，
+        // 指纹不变，切场景就会跳过全量扫描，包更新不生效。
         static string ComputePackageFingerprint()
         {
             try
@@ -472,15 +485,26 @@ namespace var_browser
                 string cwd = Directory.GetCurrentDirectory();
                 string[] dirs = new string[] { "AddonPackages", "AllPackages" };
                 int count = 0;
-                long ticks = 0;
+                long hash = 1469598103934665603L;
                 for (int i = 0; i < dirs.Length; i++)
                 {
                     string dir = Path.Combine(cwd, dirs[i]);
                     if (!Directory.Exists(dir)) continue;
-                    count += Directory.GetFiles(dir, "*.var", SearchOption.AllDirectories).Length;
-                    ticks += Directory.GetLastWriteTime(dir).Ticks;
+                    string[] files = Directory.GetFiles(dir, "*.var", SearchOption.AllDirectories);
+                    Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                    for (int j = 0; j < files.Length; j++)
+                    {
+                        FileInfo fi = new FileInfo(files[j]);
+                        string token = files[j].Substring(cwd.Length + 1) + "|" + fi.Length + "|" + fi.LastWriteTimeUtc.Ticks;
+                        for (int k = 0; k < token.Length; k++)
+                        {
+                            hash ^= token[k];
+                            hash *= 1099511628211L;
+                        }
+                        count++;
+                    }
                 }
-                return count.ToString() + ":" + ticks.ToString();
+                return count + ":" + hash.ToString("X16");
             }
             catch (Exception ex)
             {

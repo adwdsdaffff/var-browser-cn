@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using ICSharpCode.SharpZipLib.Zip;
 
@@ -6,44 +6,50 @@ namespace var_browser
 {
 	public class VarFileEntryStream : FileEntryStream
 	{
-		//B2: 流打开期间给 zip 加 pin，避免 LRU 淘汰把它关掉。
-		//正常路径依靠 Dispose 释放；构造失败的路径要在这里显式释放，否则 pin 会泄漏。
-		VarPackage m_PinHolder;
+		// 0.18.28: 每次打开流都用独立的 ZipFile/文件句柄，不再复用 VarPackage 的共享 ZipFile。
+		// 原来后台纹理/AssetBundle 线程读流时与主线程扫描/卸载共用同一个 ZipFile，并发读写/关闭会冲突。
+		ZipFile m_OwnZipFile;
 
 		public VarFileEntryStream(VarFileEntry entry)
 			: base(entry)
 		{
-			entry.Package.PinZipFile();
-			m_PinHolder = entry.Package;
-			ZipFile zipFile = entry.Package.ZipFile;
-			if (zipFile == null)
+			try
 			{
-				ReleasePin();
-				throw new Exception("Could not get ZipFile for package " + entry.Package.Uid);
+				m_OwnZipFile = new ZipFile(entry.Package.Path);
+				m_OwnZipFile.IsStreamOwner = true;
+				ZipEntry zipEntry = m_OwnZipFile.GetEntry(entry.InternalPath);
+				if (zipEntry == null)
+				{
+					throw new Exception("Could not find entry " + entry.InternalPath + " in zip file " + entry.Package.Path);
+				}
+				base.Stream = m_OwnZipFile.GetInputStream(zipEntry);
 			}
-			ZipEntry entry2 = zipFile.GetEntry(entry.InternalPath);
-			if (entry2 == null)
+			catch
 			{
-				Dispose();
-				throw new Exception("Could not find entry " + entry.InternalPath + " in zip file " + entry.Package.Path);
+				CloseOwnZipFile();
+				throw;
 			}
-			base.Stream = zipFile.GetInputStream(entry2);
 		}
 
-		void ReleasePin()
+		void CloseOwnZipFile()
 		{
-			if (m_PinHolder != null)
+			if (m_OwnZipFile != null)
 			{
-				m_PinHolder.UnpinZipFile();
-				m_PinHolder = null;
+				try
+				{
+					m_OwnZipFile.Close();
+				}
+				catch
+				{
+				}
+				m_OwnZipFile = null;
 			}
 		}
 
 		public override void Dispose()
 		{
 			base.Dispose();
-			ReleasePin();
+			CloseOwnZipFile();
 		}
 	}
-
 }
