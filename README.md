@@ -2,13 +2,18 @@
 
 VaM（Virt-A-Mate）的 BepInEx 插件，在游戏内浏览与安装 `.var` 包、加载场景/预设、管理 Hub 下载与缺失依赖。
 
-本仓库是对上游 [sFisherE/var_browser](https://github.com/sFisherE/var_browser) `v0.15` 的持续维护分支，当前版本 **0.18.28**，面向中文用户。
+本仓库是对上游 [sFisherE/var_browser](https://github.com/sFisherE/var_browser) `v0.15` 的持续维护分支，当前版本 **0.18.29**，面向中文用户。
 
 ## 安装
 
 1. 关闭 VaM。
-2. 把 `release/v0.18.28/BepInEx` 与 `release/v0.18.28/Custom` 覆盖到 VaM 根目录；已装过旧版的，只覆盖 `BepInEx/plugins/var_browser.dll` 即可。
+2. 把 `release/v0.18.29/BepInEx` 与 `release/v0.18.29/Custom` 覆盖到 VaM 根目录；已装过旧版的，只覆盖 `BepInEx/plugins/var_browser.dll` 即可。
 3. 启动游戏，按 `Ctrl+Shift+V` 打开主窗口。
+
+## 0.18.29 改了什么
+
+- **修复 Hub 详情页“货不对板”**：Hub 列表项用了对象池，刷新/翻页后旧列表项的按钮监听没有解绑，同一个“打开详情”按钮上叠了旧资源和新资源两个回调，点一次会发两次详情请求，两个响应谁后到谁把网页地址写进共享面板，于是点进去的网页和点击的资源对不上。现在列表项销毁和放回池时都会解绑 `openDetail` / `payTypeAndCategorySelect` / `creatorSelect` 三个按钮监听。
+- Hub 详情路径补了 Verbose 日志（`OpenDetail` / `navigate web` / `detail received` 的 resource_id），方便排查。
 
 ## 0.18.28 改了什么
 
@@ -52,9 +57,9 @@ VaM（Virt-A-Mate）的 BepInEx 插件，在游戏内浏览与安装 `.var` 包�
 
 | 路径 | 内容 |
 |---|---|
-| `release/v0.18.28/` | 当前发布包（dll、I18N 语言包、README、CHANGELOG） |
-| `release/v0.18.27/` | 上一版发布包 |
-| `release/v0.18.26/` | 更早的发布包 |
+| `release/v0.18.29/` | 当前发布包（dll、I18N 语言包、README、CHANGELOG） |
+| `release/v0.18.28/` | 上一版发布包 |
+| `release/v0.18.27/` | 更早的发布包 |
 | `src/` | 插件源码（C#），基于上游 v0.15 |
 | `build/compile.rsp` | Roslyn 编译响应文件（需本机 VaM 的 Managed 程序集） |
 | `tools/` | 构建/语法检查脚本；`tools/csc` 未随仓库提供，见 `tools/fetch-roslyn.sh` |

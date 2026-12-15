@@ -415,6 +415,11 @@ namespace var_browser
             {
                 thumbnailQueuedImage.cancel = true;
             }
+            // 0.18.29: 列表项被对象池复用时必须解绑按钮监听，否则旧项的 OpenDetail 会留在按钮上，
+            // 点一次会触发两次详情请求（旧资源 + 新资源），页面会串到上一个资源。
+            if (openDetailAction != null) openDetailAction.button = null;
+            if (payTypeAndCategorySelectAction != null) payTypeAndCategorySelectAction.button = null;
+            if (creatorSelectAction != null) creatorSelectAction.button = null;
         }
 
         public virtual void RegisterUI(HubResourceItemUI ui)

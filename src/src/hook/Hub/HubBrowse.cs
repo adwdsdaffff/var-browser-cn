@@ -693,6 +693,10 @@ namespace var_browser
             //缩略图和头像纹理属于上一项，不清掉复用时会先闪一帧旧图
             if (ui.thumbnailImage != null) ui.thumbnailImage.texture = null;
             if (ui.creatorIconImage != null) ui.creatorIconImage.texture = null;
+            // 0.18.29: 兜底清掉复用按钮上的监听（旧项的 action 已经解绑，这里再保一层）
+            if (ui.openDetailButton != null) ui.openDetailButton.onClick.RemoveAllListeners();
+            if (ui.payTypeAndCategorySelectButton != null) ui.payTypeAndCategorySelectButton.onClick.RemoveAllListeners();
+            if (ui.creatorSelectButton != null) ui.creatorSelectButton.onClick.RemoveAllListeners();
             ui.connectedItem = null;
             ui.gameObject.SetActive(false);
             spareResourceItems.Push(ui);
@@ -1115,6 +1119,7 @@ namespace var_browser
         {
             if (webBrowser != null && webBrowser.url != url && _webBrowserEnabled)
             {
+                LogUtil.LogVerbose("[var browser] Hub navigate web: " + url);
                 if (isWebLoadingIndicator != null)
                 {
                     isWebLoadingIndicator.SetActive(true);
@@ -1144,6 +1149,7 @@ namespace var_browser
                 JSONClass asObject = jsonNode.AsObject;
                 if (asObject != null)
                 {
+                    LogUtil.LogVerbose("[var browser] Hub detail received: resource_id=" + asObject["resource_id"] + " status=" + asObject["status"]);
                     HubResourceItemDetail hubResourceItemDetail = new HubResourceItemDetail(asObject, this);
                     hubResourceItemDetail.Refresh();
                     hubResourceItemDetail.RegisterUI(hridui);
@@ -1153,6 +1159,7 @@ namespace var_browser
 
         public void OpenDetail(string resource_id, bool isPackageName = false)
         {
+            LogUtil.LogVerbose("[var browser] Hub OpenDetail: " + resource_id + " isPackageName=" + isPackageName);
             if (_hubEnabled)
             {
                 if (!(resourceDetailPrefab != null) || !(resourceDetailContainer != null))
@@ -1165,6 +1172,7 @@ namespace var_browser
                 //所有不在栈里的detailpanel都放在savedResourceDetailsPanels
                 if (savedResourceDetailsPanels.TryGetValue(resource_id, out hridui))
                 {
+                    LogUtil.LogVerbose("[var browser] Hub OpenDetail: reuse saved panel " + resource_id);
                     savedResourceDetailsPanels.Remove(resource_id);
                     hridui.gameObject.SetActive(true);
                     resourceDetailStack.Push(hridui);
