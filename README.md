@@ -69,9 +69,9 @@ VaM（Virt-A-Mate）的 BepInEx 插件，在游戏内浏览与安装 `.var` 包�
 | `release/v0.18.29/` | 上一版发布包 |
 | `release/v0.18.28/` | 更早的发布包 |
 | `release/v0.18.27/` | 更早的发布包 |
-| `src/` | 插件源码（C#），基于上游 v0.15 |
-| `build/compile.rsp` | Roslyn 编译响应文件（需本机 VaM 的 Managed 程序集） |
-| `tools/` | 构建/语法检查脚本；`tools/csc` 未随仓库提供，见 `tools/fetch-roslyn.sh` |
+| `src/src/` | 插件源码（C#），基于上游 v0.15 |
+| `src/build/compile.rsp` | Roslyn 编译响应文件（需本机 VaM 的 Managed 程序集） |
+| `src/tools/` | 构建/语法检查脚本；`tools/csc` 未随仓库提供，见 `src/tools/fetch-roslyn.sh` |
 
 ## 构建
 
