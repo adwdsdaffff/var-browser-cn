@@ -2,13 +2,21 @@
 
 VaM（Virt-A-Mate）的 BepInEx 插件，在游戏内浏览与安装 `.var` 包、加载场景/预设、管理 Hub 下载与缺失依赖。
 
-本仓库是对上游 [sFisherE/var_browser](https://github.com/sFisherE/var_browser) `v0.15` 的持续维护分支，当前版本 **0.18.29**，面向中文用户。
+本仓库是对上游 [sFisherE/var_browser](https://github.com/sFisherE/var_browser) `v0.15` 的持续维护分支，当前版本 **0.18.30**，面向中文用户。
 
 ## 安装
 
 1. 关闭 VaM。
-2. 把 `release/v0.18.29/BepInEx` 与 `release/v0.18.29/Custom` 覆盖到 VaM 根目录；已装过旧版的，只覆盖 `BepInEx/plugins/var_browser.dll` 即可。
+2. 把 `release/v0.18.30/BepInEx` 与 `release/v0.18.30/Custom` 覆盖到 VaM 根目录；已装过旧版的，只覆盖 `BepInEx/plugins/var_browser.dll` 即可。
 3. 启动游戏，按 `Ctrl+Shift+V` 打开主窗口。
+
+## 0.18.30 改了什么
+
+- **修复游戏自带 Hub 的列表缩略图空白**：VaM 原生 `ImageLoaderThreaded` 读的纹理缓存 meta 是 `.vamcachemeta`（数据文件路径 + `meta`）。之前 var_browser 改成 `.vamcache.meta` 并在启动时删除旧 `.vamcachemeta`，原生加载器看到 `.vamcache` 数据文件却找不到 meta，报 `Missing cache meta file`/贴图无效。现在改回原生命名，读取时兼容两种；启动时一次性把旧的 `.vamcache.meta` 复制成 `.vamcachemeta`（不删除任何文件，后台线程执行）。
+- **按包（场景）清理缓存**：包从扫描根删除、被“清理无效包”或“清理旧版本”移走时，后台只清该包条目对应的贴图缓存（`Cache/Textures`）、AssetBundle 缓存（`Cache/var_browser_cache/ab`）和包缓存 json（`Cache/AllPackagesJSON/v2/<uid>.json`）。不打开 zip（用包缓存里的条目名称/大小/时间）；不碰依赖包、Hub URL 图、配置和 VaM 自身缓存。普通卸载/移动（uid 仍注册）不清；无删除时零开销。
+- **图片加载诊断**：图片加载失败会写 Verbose 日志 `image load failed: <URL> - <错误>`。
+- **超时修复**：队首图片重试时新建的 `UnityWebRequest` 也设置 15 秒超时，避免连接挂住阻塞整个缩略图队列。
+- 其余历史改动见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 0.18.29 改了什么
 
@@ -57,8 +65,9 @@ VaM（Virt-A-Mate）的 BepInEx 插件，在游戏内浏览与安装 `.var` 包�
 
 | 路径 | 内容 |
 |---|---|
-| `release/v0.18.29/` | 当前发布包（dll、I18N 语言包、README、CHANGELOG） |
-| `release/v0.18.28/` | 上一版发布包 |
+| `release/v0.18.30/` | 当前发布包（dll、I18N 语言包、README、CHANGELOG） |
+| `release/v0.18.29/` | 上一版发布包 |
+| `release/v0.18.28/` | 更早的发布包 |
 | `release/v0.18.27/` | 更早的发布包 |
 | `src/` | 插件源码（C#），基于上游 v0.15 |
 | `build/compile.rsp` | Roslyn 编译响应文件（需本机 VaM 的 Managed 程序集） |

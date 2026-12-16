@@ -7,13 +7,14 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Threading;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 namespace var_browser
 {
     //插件描述特性 分别为 插件ID 插件名字 插件版本(必须为数字)
-    [BepInPlugin("vam_var_browser", "var_browser", "0.18.29")]
+    [BepInPlugin("vam_var_browser", "var_browser", "0.18.30")]
     public partial class VamHookPlugin : BaseUnityPlugin //继承BaseUnityPlugin
     {
         private KeyUtil UIKey;
@@ -212,34 +213,65 @@ namespace var_browser
 
         }
 		/// <summary>
-		/// v0.17: P1 修好了纹理缓存 meta 的文件名（.vamcachemeta → .vamcache.meta），
-		/// 旧名字的残留文件从此再也不会被读到，扫一遍删掉。放协程里跑，不占启动那一帧。
+		/// 0.18.30: VaM 原生 ImageLoaderThreaded 的缓存 meta 是 .vamcachemeta，之前本插件改成
+		/// .vamcache.meta 并删除旧 meta，导致游戏自带 Hub 等原生加载器读不到 meta、缩略图空白。
+		/// 这里把旧的 .vamcache.meta 迁移成原生命名，不再删除任何 .vamcachemeta。只跑一次。
+		/// 二次修复：原来放在协程里没有执行到（日志无 migrated），改成后台线程直接跑。
+		/// 第三次修复：首次 Update 时 CacheManager.singleton 还没建好，GetTextureCacheDir() 返回 null，
+		/// 不能用一次失败就永久放弃——dir 为空时留到下一帧重试，拿到目录后才置完成标记。
 		/// </summary>
-		IEnumerator CleanupLegacyTextureMeta()
+		static int s_TextureMetaMigrated;
+		void MigrateTextureMeta()
 		{
-			yield return null;
-			int removed = 0;
+			if (s_TextureMetaMigrated != 0) return;
+			string dir = null;
 			try
 			{
-				string dir = MVR.FileManagement.CacheManager.GetTextureCacheDir();
-				if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
-				{
-					string[] files = Directory.GetFiles(dir, "*.vamcachemeta", SearchOption.TopDirectoryOnly);
-					for (int i = 0; i < files.Length; i++)
-					{
-						try { File.Delete(files[i]); removed++; }
-						catch (Exception) { }
-					}
-				}
+				dir = MVR.FileManagement.CacheManager.GetTextureCacheDir();
 			}
 			catch (Exception ex)
 			{
-				LogUtil.LogWarning("[var browser] legacy texture meta cleanup failed: " + ex.Message);
+				LogUtil.LogWarning("[var browser] texture meta migration failed: " + ex.Message);
+				return;
 			}
-			if (removed > 0)
+			if (string.IsNullOrEmpty(dir)) return;
+			if (Interlocked.Exchange(ref s_TextureMetaMigrated, 1) != 0) return;
+			string migrationDir = dir;
+			ThreadPool.QueueUserWorkItem(delegate(object state)
 			{
-				LogUtil.Log("[var browser] removed " + removed + " legacy texture meta files");
-			}
+				int migrated = 0;
+				try
+				{
+					if (Directory.Exists(migrationDir))
+					{
+						string[] files = Directory.GetFiles(migrationDir, "*.vamcache", SearchOption.TopDirectoryOnly);
+						for (int i = 0; i < files.Length; i++)
+						{
+							try
+							{
+								string nativeMeta = files[i] + "meta";
+								string legacyMeta = files[i] + ".meta";
+								if (!File.Exists(nativeMeta) && File.Exists(legacyMeta))
+								{
+									File.Copy(legacyMeta, nativeMeta, true);
+									migrated++;
+								}
+							}
+							catch (Exception)
+							{
+							}
+						}
+					}
+				}
+				catch (Exception ex)
+				{
+					LogUtil.LogWarning("[var browser] texture meta migration failed: " + ex.Message);
+				}
+				if (migrated > 0)
+				{
+					LogUtil.Log("[var browser] migrated " + migrated + " legacy texture meta files to native name");
+				}
+			});
 		}
         void OnDestroy()
         {
@@ -345,6 +377,7 @@ namespace var_browser
         }
         void Update()
         {
+            MigrateTextureMeta();
             TickAssetBundleCacheTrim();
             if (UIKey.TestKeyDown())
             {
@@ -461,7 +494,7 @@ namespace var_browser
 				// 之后的刷新都不带这个标志，会把剩下的一次性补全。
 				FileManager.Refresh(true, false, false, Settings.Instance.StartupScanMode.Value == 1);
 			}
-			StartCoroutine(CleanupLegacyTextureMeta());
+			MigrateTextureMeta();
             // 0.18.23: 旧格式 ab 缓存不再命中，后台一次性清掉；60 秒后再按上限修剪一次
             // 0.18.24: 目录必须在主线程解析（GetCacheDir 走 Unity API），后台只负责删文件
             string abCacheDirNow = GetAssetBundleCacheDir();

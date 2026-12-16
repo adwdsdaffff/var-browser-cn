@@ -65,6 +65,9 @@ namespace var_browser
 
 			public string errorText;
 
+			// 0.18.30: 失败日志只打一次，避免 Finish 被重复调用时刷屏
+			bool errorLogged;
+
 			public TextureFormat textureFormat;
 
 			public Texture2D tex;
@@ -439,7 +442,7 @@ namespace var_browser
 						string webCachePath = GetWebCachePath();
 						try
 						{
-							string text = webCachePath + ".meta";
+							string text = CachePaths.FindTextureMetaPath(webCachePath);
 							if (FileManager.FileExists(text))
 							{
 								string jsonString = FileManager.ReadAllText(text);
@@ -488,11 +491,11 @@ namespace var_browser
 						string diskCachePath = GetDiskCachePath();
 						// P1: 原来只判断数据文件存在就去读 meta，遇到写到一半的缓存会直接失败。
 						// 现在要求 .meta 也在，缺一个就退回原始解码重新生成。
-						if (MVR.FileManagement.CacheManager.CachingEnabled && diskCachePath != null && FileManager.FileExists(diskCachePath) && FileManager.FileExists(diskCachePath + ".meta"))
+						if (MVR.FileManagement.CacheManager.CachingEnabled && diskCachePath != null && File.Exists(diskCachePath) && File.Exists(CachePaths.FindTextureMetaPath(diskCachePath)))
 						{
 							try
 							{
-								string text2 = diskCachePath + ".meta";
+								string text2 = CachePaths.FindTextureMetaPath(diskCachePath);
 								if (FileManager.FileExists(text2))
 								{
 									string jsonString2 = FileManager.ReadAllText(text2);
@@ -564,6 +567,12 @@ namespace var_browser
 					webRequestData = null;
 					webRequest = null;
 				}
+				if (hadError && !errorLogged)
+				{
+					errorLogged = true;
+					// 0.18.30: 以前失败只写 errorText 不打印，日志里查不到缩略图为什么空白
+					LogUtil.LogVerbose("[var browser] image load failed: " + imgPath + " - " + errorText);
+				}
 				if (hadError || finished)
 				{
 					return;
@@ -625,7 +634,7 @@ namespace var_browser
 								byte[] rawTextureData2 = tex.GetRawTextureData();
 								// P1: 先写数据再写 .meta；读取端要求两者同时存在
 								File.WriteAllBytes(text, rawTextureData2);
-								File.WriteAllText(text + ".meta", contents);
+								File.WriteAllText(CachePaths.TextureMetaPath(text), contents);
 							}
 							catch (Exception ex)
 							{
@@ -1215,6 +1224,7 @@ namespace var_browser
 					if (value.webRequest == null)
 					{
 						value.webRequest = UnityWebRequest.Get(value.imgPath);
+						value.webRequest.timeout = WebRequestTimeoutSeconds;
 						value.webRequest.SendWebRequest();
 					}
 					if (value.webRequest.isDone)

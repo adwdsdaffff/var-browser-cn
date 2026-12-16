@@ -7,6 +7,24 @@
 对外发布版本为 **0.16**，一次性包含下面三节的全部改动；`0.15.1 / 0.15.2 / 0.15.3` 是 0.16 的
 内部迭代编号，保留下来便于按批次回溯问题。
 
+## 0.18.30（图片加载诊断 / 超时修复 / 原生 Hub 缩略图）
+
+- Hub 缩略图等图片加载失败现在会写 Verbose 日志（`image load failed: URL - 错误`），
+  方便确认是超时、SSL 还是 HTTP 错误。
+- 修正队首图片重试时新建的 `UnityWebRequest` 没有设置超时的问题（原来用默认“不超时”，
+  连接挂住会阻塞整个缩略图队列）。
+- 纹理缓存 meta 改回 VaM 原生命名 `.vamcachemeta`（原生 `ImageLoaderThreaded` 读的是「数据文件 + meta」）。
+  之前 var_browser 改用 `.vamcache.meta` 并删除旧 `.vamcachemeta`，导致游戏自带 Hub 等原生加载器
+  看到 `.vamcache` 数据文件却找不到对应的 meta，报 `Missing cache meta file`、列表缩略图空白。
+- 启动时把旧的 `.vamcache.meta` 迁移成 `.vamcachemeta`（只做一次，不删除任何文件）；读取时两种名字都兼容。
+- 按包（场景）清理缓存：删除/移出扫描根的包、清理无效包、清理旧版本时，在后台清除**该包条目自己**对应的
+  贴图缓存（`Cache\Textures`）、AssetBundle 缓存（`Cache\var_browser_cache\ab`）和包缓存 json
+  （`Cache\AllPackagesJSON\v2\<uid>.json`）。不打开 zip（用包缓存里的条目名称/大小/时间），不碰依赖包、
+  Hub URL 图、配置和 VaM 自身缓存；普通卸载（AddonPackages ↔ AllPackages 移动）不清。无删除时零开销。
+- 修复：缓存清理只在移除后该 uid 不再注册时才执行（卸载/移动即使路径变化也不清）；
+  纹理 meta 迁移改到后台线程执行，并在 CacheManager 就绪后重试（之前进入 Init 时目录还取不到）。
+- 说明：Hub 的创作者头像 URL 带 `?0` 时 CDN 返回 403（浏览器同样打不开），属于 Hub/CDN 侧问题。
+
 ## 0.18.29（Hub 详情页“货不对板”修复）
 
 - 修复 Hub 列表项对象池复用后按钮监听残留：刷新/翻页后同一个 OpenDetail 按钮上仍挂着旧资源的回调，

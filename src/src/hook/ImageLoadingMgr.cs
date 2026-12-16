@@ -102,7 +102,7 @@ namespace var_browser
                 Messager.singleton.StartCoroutine(DelayDoCallback(qi));
                 return true;
             }
-            var metaPath = diskCachePath + ".meta";
+            var metaPath = CachePaths.FindTextureMetaPath(diskCachePath);
             int width = 0;
             int height = 0;
             TextureFormat textureFormat=TextureFormat.DXT1;
@@ -271,7 +271,7 @@ namespace var_browser
             jSONClass["height"].AsInt = qi.tex.height;
             jSONClass["format"] = resultTexture.format.ToString();
             string contents = jSONClass.ToString(string.Empty);
-            File.WriteAllText(diskCachePath + ".meta", contents);
+            File.WriteAllText(CachePaths.TextureMetaPath(diskCachePath), contents);
 
 
             RegisterTexture(diskCachePath, resultTexture);

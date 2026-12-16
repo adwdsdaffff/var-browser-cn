@@ -35,6 +35,29 @@ namespace var_browser
             }
         }
 
+        // 0.18.31: VaM 原生 ImageLoaderThreaded 的缓存 meta 路径是「数据文件路径 + meta」
+        // （即 .vamcachemeta）。之前 var_browser 改成 .vamcache.meta 并删除旧 meta，
+        // 原生加载器（游戏自带 Hub 等）看到 .vamcache 却没有 .vamcachemeta 就会报
+        // Missing cache meta file、缩略图空白。这里统一回原生命名，并兼容旧的 .meta。
+        public static string TextureMetaPath(string dataPath)
+        {
+            return dataPath + "meta";
+        }
+
+        public static string LegacyTextureMetaPath(string dataPath)
+        {
+            return dataPath + ".meta";
+        }
+
+        public static string FindTextureMetaPath(string dataPath)
+        {
+            string nativePath = dataPath + "meta";
+            if (File.Exists(nativePath)) return nativePath;
+            string legacyPath = dataPath + ".meta";
+            if (File.Exists(legacyPath)) return legacyPath;
+            return nativePath;
+        }
+
         /// <summary>v1 布局的旧目录，per-uid json 与旧索引都直接放在这一层。</summary>
         public static string LegacyPackageCacheDir
         {

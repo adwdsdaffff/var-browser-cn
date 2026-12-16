@@ -562,6 +562,27 @@ namespace var_browser
                         RegisterPackage(item3, clean);
                         flag = true;
                     }
+                    // 0.18.30: 移除后该 uid 已经不在任何扫描根里（不是卸载/移动）才清它自己的缓存。
+                    // 用注册后的 packagesByUid 判断：AddonPackages ↔ AllPackages 移动、同 uid 换路径都会重新注册，不清。
+                    if (removeSet.Count > 0)
+                    {
+                        try
+                        {
+                            List<VarPackage> cacheCleanup = new List<VarPackage>();
+                            foreach (VarPackage removedPkg in removeSet)
+                            {
+                                if (removedPkg == null) continue;
+                                VarPackage stillRegistered;
+                                if (packagesByUid.TryGetValue(removedPkg.Uid, out stillRegistered) && stillRegistered != null) continue;
+                                cacheCleanup.Add(removedPkg);
+                            }
+                            PackageCacheCleaner.EnqueueRange(cacheCleanup);
+                        }
+                        catch (Exception ex)
+                        {
+                            LogUtil.LogWarning("[var browser] cache cleanup enqueue failed: " + ex.Message);
+                        }
+                    }
                     if (removeOldVersion)
                     {
                         //移除旧版本
@@ -774,6 +795,7 @@ namespace var_browser
 				foreach (var item in invalid)
 				{
 					string path = item.Path;
+					PackageCacheCleaner.Enqueue(item);
 					UnregisterPackage(item);
 					RemoveToInvalid(path, "InvalidZip");
 				}

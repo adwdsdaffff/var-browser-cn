@@ -35,5 +35,5 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyVersion("1.0.0.0")]
 // 2024-11 起 var_browser 的对外版本号改用 0.17（上游 v0.15 + P0/P1/P2 修正 + 0.17 收尾），
 // 只改文件版本和产品名，AssemblyVersion 保持 1.0.0.0 不动，避免影响程序集绑定。
-[assembly: AssemblyFileVersion("0.18.29.0")]
-[assembly: AssemblyInformationalVersion("0.18.29")]
+[assembly: AssemblyFileVersion("0.18.30.0")]
+[assembly: AssemblyInformationalVersion("0.18.30")]

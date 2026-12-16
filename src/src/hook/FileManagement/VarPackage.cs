@@ -615,6 +615,43 @@ namespace var_browser
 			return m_FileEntries != null ? m_FileEntries[index].InternalPath : null;
 		}
 
+		/// <summary>
+		/// 0.18.30: 只读缓存里的条目信息（不展开整包、不打开 zip），给被删包的缓存清理用。
+		/// </summary>
+		public bool TryGetCachedEntryInfo(int index, out string name, out long size, out DateTime lastWriteTime)
+		{
+			name = null;
+			size = 0L;
+			lastWriteTime = default(DateTime);
+			SerializableVarPackage payload = m_LazyPayload;
+			if (payload != null)
+			{
+				if (payload.FileEntryNames == null || index < 0 || index >= payload.FileEntryNames.Count) return false;
+				if (payload.FileEntrySizes == null || payload.FileEntryLastWriteTimes == null
+					|| index >= payload.FileEntrySizes.Count || index >= payload.FileEntryLastWriteTimes.Count) return false;
+				try
+				{
+					lastWriteTime = ParseCachedFileTime(payload.FileEntryLastWriteTimes[index]);
+				}
+				catch
+				{
+					return false;
+				}
+				name = payload.FileEntryNames[index];
+				size = payload.FileEntrySizes[index];
+				return true;
+			}
+			if (m_FileEntries != null && index >= 0 && index < m_FileEntries.Count)
+			{
+				VarFileEntry entry = m_FileEntries[index];
+				name = entry.InternalPath;
+				size = entry.Size;
+				lastWriteTime = entry.LastWriteTime;
+				return true;
+			}
+			return false;
+		}
+
 		/// <summary>按包内路径查条目，必要时现场建出全部条目并建索引。</summary>
 		public VarFileEntry FindEntry(string internalPath)
 		{
