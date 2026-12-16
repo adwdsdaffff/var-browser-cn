@@ -78,11 +78,11 @@ VaM（Virt-A-Mate）的 BepInEx 插件，在游戏内浏览与安装 `.var` 包�
 本项目不包含 VaM 的闭源程序集（`Assembly-CSharp.dll`、UnityEngine 模块等）。完整编译需要：
 
 1. 本机安装 VaM；
-2. 按实际路径修改 `build/compile.rsp` 里的 `/r:` 引用与 `/out:` 输出；
-3. 准备 Roslyn 编译器（`tools/fetch-roslyn.sh` 或自备 `csc.dll`）：
+2. 按实际路径修改 `src/build/compile.rsp` 里的 `/r:` 引用与 `/out:` 输出；
+3. 准备 Roslyn 编译器（`src/tools/fetch-roslyn.sh` 或自备 `csc.dll`）：
 
 ```
-dotnet <path-to-csc.dll> @build/compile.rsp
+dotnet <path-to-csc.dll> @src/build/compile.rsp
 ```
 
 ## 已知限制
