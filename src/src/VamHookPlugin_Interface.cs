@@ -136,59 +136,59 @@ namespace var_browser
         {
             //自定义的不需要安装
             m_FileBrowser.onlyInstalled = false;
-            ShowFileBrowser("Custom Scene", "json", "Saves/scene", true);
+            ShowFileBrowser("自定义场景", "json", "Saves/scene", true);
         }
         public void OpenCustomSavedPerson()
         {
             //自定义的不需要安装
             m_FileBrowser.onlyInstalled = false;
-            ShowFileBrowser("Custom Saved Person", "json", "Saves/Person", true);
+            ShowFileBrowser("自定义已保存人物", "json", "Saves/Person", true);
         }
         public void OpenPersonPreset()
         {
             //自定义的不需要安装
             m_FileBrowser.onlyInstalled = false;
-            ShowFileBrowser("Custom Person Preset", "vap", "Custom/Atom/Person", true, false);
+            ShowFileBrowser("自定义人物预设", "vap", "Custom/Atom/Person", true, false);
         }
         public void OpenCategoryScene()
         {
-            ShowFileBrowser("Category Scene", "json", "Saves/scene");
+            ShowFileBrowser("分类场景", "json", "Saves/scene");
         }
         public void OpenCategoryClothing()
         {
-            ShowFileBrowser("Category Clothing", "vam", "Custom/Clothing", false, false);
+            ShowFileBrowser("分类服装", "vam", "Custom/Clothing", false, false);
         }
         public void OpenCategoryHair()
         {
-            ShowFileBrowser("Category Hair", "vam", "Custom/Hair", false, false);
+            ShowFileBrowser("分类头发", "vam", "Custom/Hair", false, false);
         }
         public void OpenCategoryPose()
         {
-            ShowFileBrowser("Category Pose", "json|vap", "Custom/Atom/Person/Pose", false, false);
+            ShowFileBrowser("分类姿势", "json|vap", "Custom/Atom/Person/Pose", false, false);
         }
         public void OpenPresetPerson()
         {
-            ShowFileBrowser("Preset Person", "vap", "Custom/Atom/Person", false, false);
+            ShowFileBrowser("人物预设", "vap", "Custom/Atom/Person", false, false);
         }
         public void OpenPresetClothing()
         {
-            ShowFileBrowser("Preset Clothing", "vap", "Custom/Clothing", false, false);
+            ShowFileBrowser("服装预设", "vap", "Custom/Clothing", false, false);
         }
         public void OpenPresetHair()
         {
-            ShowFileBrowser("Preset Hair", "vap", "Custom/Hair", false, false);
+            ShowFileBrowser("头发预设", "vap", "Custom/Hair", false, false);
         }
         public void OpenPresetOther()
         {
-            ShowFileBrowser("Preset Other", "vap", "Custom", false, false);
+            ShowFileBrowser("其他预设", "vap", "Custom", false, false);
         }
         public void OpenMiscCUA()
         {
-            ShowFileBrowser("AssetBundle", "assetbundle", "Custom", false, false);
+            ShowFileBrowser("资源包", "assetbundle", "Custom", false, false);
         }
         public void OpenMiscAll()
         {
-            ShowFileBrowser("All", "var", "", false, false);
+            ShowFileBrowser("全部", "var", "", false, false);
         }
     }
 }

@@ -42,6 +42,11 @@ namespace var_browser
 
 			this.showingCountText = ui.showingCountText;
 			this.searchField = ui.searchField;
+			if (this.searchField.placeholder != null)
+			{
+				Text placeholderText = this.searchField.placeholder as Text;
+				if (placeholderText != null) placeholderText.text = "搜索名称 / 路径 / 作者 / 标签（-排除）";
+			}
 			this.searchField.onValueChanged.RemoveAllListeners();
 			this.searchField.onValueChanged.AddListener(v =>
 			{
@@ -208,6 +213,10 @@ namespace var_browser
 			public DirectoryEntry DirectoryEntry { get; protected set; }
 			public string Name { get; protected set; }
 			public string FullName { get; protected set; }
+			// 0.19: 侧栏（Path / 标签 / 搜索）用的按条目缓存
+			public string pathKey;
+			public string packageGroupKey;
+			public string searchBlob;
 			public DateTime LastWriteTime { get; protected set; }
 			public DateTime LastWriteTimePackage { get; protected set; }
 
@@ -1137,17 +1146,8 @@ namespace var_browser
 			this.callback = callback;
 			fullCallback = null;
 			this.inGame = inGame;
-            if (this.inGame)
-            {
-                creatorPopup.gameObject.SetActive(false);
-				//把弹出的popup隐藏掉
-				creatorPopup.GetComponent<UIPopup>().visible = false;
-			}
-            else
-            {
-				creatorPopup.gameObject.SetActive(true);
-                creatorPopup.GetComponent<UIPopup>().visible = false;
-			}
+
+			PrepareSidebarForShow();
 			//0.18.19 diag: state at the moment the window opens
 			LogUtil.LogVerbose("[var browser] Show: cacheDirty=" + cacheDirty + ", changeDirectory=" + changeDirectory
 				+ ", dir=" + currentPath + ", defaultPath=" + defaultPath + ", format=" + fileFormat + ", inGame=" + this.inGame
@@ -1176,6 +1176,11 @@ namespace var_browser
 					currentPath = string.Empty;
 				}
 				selected = null;
+				// 0.19: 关闭浏览器时收起底部内嵌标签编辑条
+				CloseTagEditor();
+				// 0.19: 关闭浏览器时取消场景「确认加载?」状态（恢复按钮文字和标题）
+				CancelInvoke("ResetSceneLoadConfirm");
+				EndSceneLoadConfirm();
 				if ((bool)overlay)
 				{
 					overlay.SetActive(false);
@@ -1767,6 +1772,104 @@ namespace var_browser
 			}
         }
 
+		// 0.19: 场景列表（分类场景 / 自定义场景）原来单击就直接安装依赖并加载，容易误触。
+		// 改为像「确认卸载」一样的两次点击：第一次点击只显示「确认加载?」并把标题改成提示，
+		// 不安装也不加载；3 秒内再点同一个条目才继续原来的安装 + 加载流程。
+		public bool IsSceneClickToLoadContext()
+		{
+			return fileFormat == "json" && defaultPath == "Saves/scene";
+		}
+
+		FileButton _sceneLoadConfirmButton;
+		string _sceneLoadConfirmTitle = null;
+		bool _sceneLoadConfirmTitleSaved;
+		bool _sceneLoadConfirmBestFitOld;
+		int _sceneLoadConfirmMinOld;
+		int _sceneLoadConfirmMaxOld;
+
+		// 场景条目点击入口：返回 false = 本次只进入确认态（调用方不要安装/加载）；
+		// 返回 true = 已确认的第二次点击，调用方继续原来的安装 + 加载流程。
+		public bool BeginOrConfirmSceneLoad(FileButton fb)
+		{
+			if (fb == null) return false;
+			if (_sceneLoadConfirmButton == fb)
+			{
+				CancelInvoke("ResetSceneLoadConfirm");
+				EndSceneLoadConfirm();
+				return true;
+			}
+			// 另一个条目正在等确认 → 先取消它（恢复它的按钮文字和标题栏）
+			ResetSceneLoadConfirm();
+			_sceneLoadConfirmButton = fb;
+			fb.SetSceneLoadConfirmLabel(true);
+			string name = string.IsNullOrEmpty(fb.text) ? fb.fullPath : fb.text;
+			if (titleText != null)
+			{
+				_sceneLoadConfirmTitle = titleText.text;
+				_sceneLoadConfirmTitleSaved = true;
+				_sceneLoadConfirmBestFitOld = titleText.resizeTextForBestFit;
+				_sceneLoadConfirmMinOld = titleText.resizeTextMinSize;
+				_sceneLoadConfirmMaxOld = titleText.resizeTextMaxSize;
+				titleText.resizeTextForBestFit = true;
+				titleText.resizeTextMinSize = 8;
+				titleText.resizeTextMaxSize = 20;
+			}
+			SetTitle("再次点击确认加载：" + name);
+			LogUtil.LogVerbose("[var browser] scene load confirm: " + fb.fullPath);
+			Invoke("ResetSceneLoadConfirm", 3f);
+			return false;
+		}
+
+		// 恢复确认前的按钮文字与标题栏
+		void EndSceneLoadConfirm()
+		{
+			if (_sceneLoadConfirmButton != null)
+			{
+				_sceneLoadConfirmButton.SetSceneLoadConfirmLabel(false);
+				_sceneLoadConfirmButton = null;
+			}
+			if (_sceneLoadConfirmTitleSaved)
+			{
+				_sceneLoadConfirmTitleSaved = false;
+				SetTitle(_sceneLoadConfirmTitle);
+				if (titleText != null)
+				{
+					titleText.resizeTextForBestFit = _sceneLoadConfirmBestFitOld;
+					titleText.resizeTextMinSize = _sceneLoadConfirmMinOld;
+					titleText.resizeTextMaxSize = _sceneLoadConfirmMaxOld;
+				}
+				_sceneLoadConfirmTitle = null;
+			}
+		}
+
+		void ResetSceneLoadConfirm()
+		{
+			EndSceneLoadConfirm();
+		}
+
+		// 按钮被重新绑定/复用到别的条目时，如果正等着确认就取消
+		public void CancelSceneLoadConfirmIf(FileButton fb)
+		{
+			if (fb != null && _sceneLoadConfirmButton == fb)
+			{
+				CancelInvoke("ResetSceneLoadConfirm");
+				EndSceneLoadConfirm();
+			}
+		}
+
+		// 新打开浏览器时清掉确认态（标题已由 ShowFileBrowser 设好，这里不回写旧标题）
+		void ClearSceneLoadConfirmState()
+		{
+			if (_sceneLoadConfirmButton != null)
+			{
+				CancelInvoke("ResetSceneLoadConfirm");
+				if (_sceneLoadConfirmButton != null) _sceneLoadConfirmButton.SetSceneLoadConfirmLabel(false);
+				_sceneLoadConfirmButton = null;
+			}
+			_sceneLoadConfirmTitleSaved = false;
+			_sceneLoadConfirmTitle = null;
+		}
+
 		private void SelectFile(FileButton fb)
 		{
 			//if (fb == selected && selectDirectory && fb.isDir)
@@ -1825,6 +1928,9 @@ namespace var_browser
 			{
 				search = searchField.text.Trim();
 				searchLower = search.ToLowerInvariant();
+				ParseSearchQuery();
+				// 0.19 优化：不再在每次按键时给全部条目预先建搜索串；MatchesSearch 按需惰性构建并缓存，
+				// 只有通过了路径/用户标签/原生标签/收藏等前置过滤的条目才会去建搜索串。
 				ResetDisplayedPage();
 			}
 		}
@@ -1841,6 +1947,7 @@ namespace var_browser
 			ignoreSearchChange = true;
 			searchField.text = string.Empty;
 			ignoreSearchChange = false;
+			ParseSearchQuery();
 		}
 
 		public void SetTextEntry(bool b)
@@ -2081,6 +2188,21 @@ namespace var_browser
 			{
 				hairTag = GetHairFilter();
 			}
+			// 0.19: 把逐条重复计算的筛选参数提到循环外（作者名解析、未知标签开关、no tag/unknown 判断）
+			string creatorFilterName = null;
+			if (!inGame && _creatorFilter != "All" && !string.IsNullOrEmpty(_creatorFilter))
+			{
+				creatorFilterName = CreatorNameFromFilter(_creatorFilter);
+			}
+			string unknownClothingVal = unknownClothingTagFilterChooser != null ? unknownClothingTagFilterChooser.val : null;
+			string unknownHairVal = unknownHairTagFilterChooser != null ? unknownHairTagFilterChooser.val : null;
+			// 未知标签选择器选了具体标签时，本身就算一个「未知标签」过滤条件（不再要求额外勾上 unknown 开关）
+			bool clothingFilterActive = clothTag != null && (clothTag.Count > 0 || !string.IsNullOrEmpty(unknownClothingVal));
+			bool hairFilterActive = hairTag != null && (hairTag.Count > 0 || !string.IsNullOrEmpty(unknownHairVal));
+			bool includeNoTagClothing = clothTag != null && clothTag.Contains("no tag");
+			bool includeUnknownClothing = (clothTag != null && clothTag.Contains("unknown")) || !string.IsNullOrEmpty(unknownClothingVal);
+			bool includeNoTagHair = hairTag != null && hairTag.Contains("no tag");
+			bool includeUnknownHair = (hairTag != null && hairTag.Contains("unknown")) || !string.IsNullOrEmpty(unknownHairVal);
 
 			foreach (FileAndDirInfo sortedFilesAndDir in sortedFilesAndDirs)
 			{
@@ -2090,11 +2212,13 @@ namespace var_browser
 				{
 					if (fileEntry != null)
 					{
-                        if (clothTag != null && clothTag.Count > 0)
+						if (!MatchesPathFilter(sortedFilesAndDir) || !MatchesUserTagFilter(sortedFilesAndDir))
+						{
+							HideButton(sortedFilesAndDir);
+							continue;
+						}
+                        if (clothingFilterActive)
                         {
-							bool includeNoTag = clothTag.Contains("no tag");
-							bool includeUnknownTag = clothTag.Contains("unknown");
-
 							VarFileEntry varFileEntry = fileEntry as VarFileEntry;
                             if (varFileEntry != null)
                             {
@@ -2113,7 +2237,7 @@ namespace var_browser
                                 if (!pass)
                                 {
 									//如果包含了no tag，则特殊处理
-                                    if (includeNoTag)
+                                    if (includeNoTagClothing)
                                     {
 										if (varFileEntry.ClothingTags == null||varFileEntry.ClothingTags.Count==0)
                                         {
@@ -2122,13 +2246,13 @@ namespace var_browser
 									}
 								}
 
-                                if (!pass && includeUnknownTag)
+                                if (!pass && includeUnknownClothing)
                                 {
                                     if (varFileEntry.ClothingTags != null)
                                     {
                                         foreach (var item in varFileEntry.ClothingTags)
                                         {
-											if (string.IsNullOrEmpty(unknownClothingTagFilterChooser.val) ? !TagFilter.AllClothingTags.Contains(item) : unknownClothingTagFilterChooser.val == item)
+											if (string.IsNullOrEmpty(unknownClothingVal) ? !TagFilter.AllClothingTags.Contains(item) : unknownClothingVal == item)
                                             {
                                                 pass = true;
                                                 break;
@@ -2143,11 +2267,8 @@ namespace var_browser
                                 }
                             }
                         }
-						if (hairTag != null && hairTag.Count > 0)
+						if (hairFilterActive)
 						{
-							bool includeNoTag = hairTag.Contains("no tag");
-							bool includeUnknownTag = hairTag.Contains("unknown");
-
 							VarFileEntry varFileEntry = fileEntry as VarFileEntry;
 							if (varFileEntry != null)
 							{
@@ -2166,7 +2287,7 @@ namespace var_browser
 								if (!pass)
 								{
 									//如果包含了no tag，则特殊处理
-									if (includeNoTag)
+									if (includeNoTagHair)
 									{
 										if (varFileEntry.HairTags == null || varFileEntry.HairTags.Count == 0)
 										{
@@ -2174,13 +2295,13 @@ namespace var_browser
 										}
 									}
 								}
-								if (!pass&& includeUnknownTag)
+								if (!pass && includeUnknownHair)
 								{
 									if (varFileEntry.HairTags != null)
 									{
 										foreach (var item in varFileEntry.HairTags)
 										{
-											if (string.IsNullOrEmpty(unknownHairTagFilterChooser.val) ? !TagFilter.AllHairTags.Contains(item) : unknownHairTagFilterChooser.val == item)
+											if (string.IsNullOrEmpty(unknownHairVal) ? !TagFilter.AllHairTags.Contains(item) : unknownHairVal == item)
 											{
 												pass = true;
 												break;
@@ -2219,26 +2340,15 @@ namespace var_browser
 						//	HideButton(button);
 						//	continue;
 						//}
-						if (!string.IsNullOrEmpty(searchLower) && !fileEntry.UidLowerInvariant.Contains(searchLower))
+						if (!MatchesSearch(sortedFilesAndDir))
 						{
-							VarFileEntry varFileEntry = fileEntry as VarFileEntry;
-                            if (varFileEntry == null)
-                            {
-                                //HideButton(button);
 							HideButton(sortedFilesAndDir);
-                                continue;
-							}
-                            if (!varFileEntry.Package.UidLowerInvariant.Contains(searchLower))
-							{
-								//HideButton(button);
-							HideButton(sortedFilesAndDir);
-								continue;
-							}
-                        }
+							continue;
+						}
 						//需要过滤
-						if (!inGame && _creatorFilter != "All")
+						if (creatorFilterName != null)
                         {
-                            string creator = _creatorFilter.Substring(0, _creatorFilter.IndexOf('('));
+                            string creator = creatorFilterName;
                             if (fileEntry is VarFileEntry)
                             {
                                 VarFileEntry varFileEntry = fileEntry as VarFileEntry;
@@ -2338,7 +2448,7 @@ namespace var_browser
 				{
 					num6 = num;
 				}
-				showingCountText.text = num5 + "-" + num6 + " of " + num;
+				showingCountText.text = num5 + "-" + num6 + " / " + num;
 			}
 			_totalPages = (num - 1) / _limitXMultiple + 1;
 		}
@@ -2529,7 +2639,7 @@ namespace var_browser
 				string lastCreator = null;
                 if (_creatorFilter != "All")
                 {
-					lastCreator = _creatorFilter.Substring(0, _creatorFilter.IndexOf('('));
+					lastCreator = CreatorNameFromFilter(_creatorFilter);
 				}
                 Dictionary<string, int> dic = new Dictionary<string, int>();
                 List<string> ret = new List<string>();
@@ -2610,6 +2720,7 @@ namespace var_browser
 			lastCacheDir = currentPath;
 			lastCacheInGame = inGame;
 			cacheDirty = false;
+			RebuildSidebarData();
 		}
 
 		private void UpdateFileList()
@@ -2764,14 +2875,14 @@ namespace var_browser
 			if (showHiddenToggle != null)//onlyInstalled
 			{
 				showHiddenToggle.isOn = _onlyInstalled;
-				showHiddenToggle.transform.Find("Label").GetComponent<Text>().text = "Only Installed";
+				showHiddenToggle.transform.Find("Label").GetComponent<Text>().text = "仅已安装";
 				showHiddenToggle.onValueChanged.AddListener(SetOnlyInstalled);
 			}
 
 			if (showAutoInstallToggle != null)//onlyInstalled
 			{
 				showAutoInstallToggle.isOn = _onlyAutoInstall;
-				showAutoInstallToggle.transform.Find("Label").GetComponent<Text>().text = "Only AutoInstall";
+				showAutoInstallToggle.transform.Find("Label").GetComponent<Text>().text = "仅自动安装";
 				showAutoInstallToggle.onValueChanged.AddListener(SetOnlyAutoInstall);
 			}
 
@@ -2779,12 +2890,24 @@ namespace var_browser
 			{
 				onlyFavoritesToggle.isOn = _onlyFavorites;
 				onlyFavoritesToggle.onValueChanged.AddListener(SetOnlyFavorites);
+				Transform favLabel = onlyFavoritesToggle.transform.Find("Label");
+				if (favLabel != null)
+				{
+					Text favText = favLabel.GetComponent<Text>();
+					if (favText != null) favText.text = "仅收藏";
+				}
 			}
 
 			if (onlyTemplatesToggle != null)
 			{
 				onlyTemplatesToggle.isOn = _onlyTemplates;
 				onlyTemplatesToggle.onValueChanged.AddListener(SetOnlyTemplates);
+				Transform tplLabel = onlyTemplatesToggle.transform.Find("Label");
+				if (tplLabel != null)
+				{
+					Text tplText = tplLabel.GetComponent<Text>();
+					if (tplText != null) tplText.text = "仅模板";
+				}
 			}
 			if (limitSlider != null)
 			{
@@ -2830,184 +2953,68 @@ namespace var_browser
 			//};
 
 			int offset = 0;
-			CreateRightHeader("Custom", 0-10+ offset, Color.black);
-			CreateRightButton("Scene", -50 + offset).button.onClick.AddListener(() =>
+			CreateRightHeader("自定义", 0-10+ offset, Color.black);
+			CreateRightButton("场景", -50 + offset).button.onClick.AddListener(() =>
 			{
 				VamHookPlugin.singleton.OpenCustomScene();
 			});
 
-			CreateRightButton("Saved Person", -100 + offset).button.onClick.AddListener(() =>
+			CreateRightButton("已保存人物", -100 + offset).button.onClick.AddListener(() =>
 			{
 				VamHookPlugin.singleton.OpenCustomSavedPerson();
 			});
-			CreateRightButton("Person Preset", -150 + offset).button.onClick.AddListener(() =>
+			CreateRightButton("人物预设", -150 + offset).button.onClick.AddListener(() =>
 			{
 				VamHookPlugin.singleton.OpenPersonPreset();
 			});
-			CreateRightHeader("Category", -200 - 10 + offset, Color.black);
-			CreateRightButton("Scene", -250 + offset).button.onClick.AddListener(() =>
+			CreateRightHeader("分类", -200 - 10 + offset, Color.black);
+			CreateRightButton("场景", -250 + offset).button.onClick.AddListener(() =>
 			{
 				VamHookPlugin.singleton.OpenCategoryScene();
 			});
-			CreateRightButton("Clothing", -300 + offset).button.onClick.AddListener(() =>
+			CreateRightButton("服装", -300 + offset).button.onClick.AddListener(() =>
 			{
 				VamHookPlugin.singleton.OpenCategoryClothing();
 			});
-			CreateRightButton("Hair", -350 + offset).button.onClick.AddListener(() =>
+			CreateRightButton("头发", -350 + offset).button.onClick.AddListener(() =>
 			{
 				VamHookPlugin.singleton.OpenCategoryHair();
 			});
-			CreateRightButton("Pose", -400 + offset).button.onClick.AddListener(() =>
+			CreateRightButton("姿势", -400 + offset).button.onClick.AddListener(() =>
 			{
 				VamHookPlugin.singleton.OpenCategoryPose();
 			});
 
-			CreateRightHeader("Preset", -450 - 10 + offset, Color.black);
-			CreateRightButton("Person", -500 + offset).button.onClick.AddListener(() =>
+			CreateRightHeader("预设", -450 - 10 + offset, Color.black);
+			CreateRightButton("人物", -500 + offset).button.onClick.AddListener(() =>
 			{
 				VamHookPlugin.singleton.OpenPresetPerson();
 			});
-			CreateRightButton("Clothing", -550 + offset).button.onClick.AddListener(() =>
+			CreateRightButton("服装", -550 + offset).button.onClick.AddListener(() =>
 			{
 				VamHookPlugin.singleton.OpenPresetClothing();
 			});
-			CreateRightButton("Hair",-600 + offset).button.onClick.AddListener(() =>
+			CreateRightButton("头发",-600 + offset).button.onClick.AddListener(() =>
 			{
 				VamHookPlugin.singleton.OpenPresetHair();
 			});
-			CreateRightButton("Other",-650 + offset).button.onClick.AddListener(() =>
+			CreateRightButton("其他",-650 + offset).button.onClick.AddListener(() =>
 			{
 				VamHookPlugin.singleton.OpenPresetOther();
 			});
-			CreateRightHeader("Misc", -700 - 10 + offset, Color.black);
-			CreateRightButton("AssetBundle", -750 + offset).button.onClick.AddListener(() =>
+			CreateRightHeader("杂项", -700 - 10 + offset, Color.black);
+			CreateRightButton("资源包", -750 + offset).button.onClick.AddListener(() =>
 			{
 				VamHookPlugin.singleton.OpenMiscCUA();
 			});
-			CreateRightButton("All", -800 + offset).button.onClick.AddListener(() =>
+			CreateRightButton("全部", -800 + offset).button.onClick.AddListener(() =>
 			{
 				VamHookPlugin.singleton.OpenMiscAll();
 			});
 
 
 			//left
-			InitTags();
-
-#region 头发
-            {
-
-				var container = CreateUIContainer(-420, -240-120, 200, 1460 - 120);//整个高度是1700
-				HairTagsUIList.Add(container);
-				var container2 = CreateUIContainer(-210, -240 - 120, 210, 1460 - 120);
-				HairTagsUIList.Add(container2);
-				var container0 = CreateUIContainer(-420, -130, 420, 100 + 120);
-				HairTagsUIList.Add(container0);
-
-				CreateLabel(container0, "Hair Tags Filter", Color.black, true);//高度40
-				hairOnlyAllowSingleFilter = new JSONStorableBool("Only Allow Single Filter", false, SetHairOnlyAllowSingleFilter);
-				CreateToggle(container0, hairOnlyAllowSingleFilter);//高度50
-
-				//未知标签来自 TagRegistry：按使用次数排序，只取前若干个，避免几百个标签把 popup 拖死
-				var list = TagRegistry.GetHairUnknownChoices();
-				if (list.Count == 0) list.Add("");//chooser 不接受空 choices
-				unknownHairTagFilterChooser = new JSONStorableStringChooser("Unknown Tags", list, list[0], "Unknown Tags", SyncUnknownHairFilter);
-				unknownHairTagFilterChooser.isStorable = false;
-				unknownHairTagFilterChooser.isRestorable = false;
-				CreateFilterablePopup(container0, unknownHairTagFilterChooser);//高度120
-
-				CreateLabel(container, "Region Tags", Color.black, true);
-				for (int i = 0; i < TagFilter.HairRegionTags.Count; i++)
-				{
-					CreateToggle(container, HairRegionTagsJsonStorable[i]);
-					HairRegionTagsJsonStorable[i].setJSONCallbackFunction = OnHairTagChange;
-				}
-				CreateLabel(container, "Other Tags", Color.black, true);
-				//CreateToggle(container, HairNoTagJsonStorable);
-				//HairNoTagJsonStorable.setJSONCallbackFunction = OnHairTagChange;
-				for (int i = 0; i < TagFilter.HairOtherTags.Count; i++)
-				{
-					CreateToggle(container, HairOtherTagsJsonStorable[i]);
-					HairOtherTagsJsonStorable[i].setJSONCallbackFunction = OnHairTagChange;
-				}
-
-				CreateLabel(container2, "Type Tags", Color.black, true);
-				for (int i = 0; i < TagFilter.HairTypeTags.Count; i++)
-				{
-					CreateToggle(container2, HairTypeTagsJsonStorable[i]);
-					HairTypeTagsJsonStorable[i].setJSONCallbackFunction = OnHairTagChange;
-				}
-
-				
-			}
-#endregion
-
-#region 衣服
-			{
-
-                //界面左侧离filebrowser的距离，越小越远。
-                var container = CreateUIContainer(-420, -240 - 120, 200, 1460 - 120);//整个高度是1700
-                ClothingTagsUIList.Add(container);
-				var container2 = CreateUIContainer(-210, -240 - 120, 210, 1460 - 120);
-				ClothingTagsUIList.Add(container2);
-				var container0 = CreateUIContainer(-420, -130, 420, 100 + 120);
-				ClothingTagsUIList.Add(container0);
-
-				CreateLabel(container0, "Clothing Tags Filter", Color.black, true);//高度40
-				onlyAllowSingleFilter = new JSONStorableBool("Only Allow Single Filter", false, SetClothingOnlyAllowSingleFilter);
-				CreateToggle(container0, onlyAllowSingleFilter);//高度50
-
-				var list = TagRegistry.GetClothingUnknownChoices();
-				if (list.Count == 0) list.Add("");//chooser 不接受空 choices
-				unknownClothingTagFilterChooser = new JSONStorableStringChooser("Unknown Tags", list, list[0], "Unknown Tags", SyncUnknownClothingFilter);
-				unknownClothingTagFilterChooser.isStorable = false;
-				unknownClothingTagFilterChooser.isRestorable = false;
-				CreateFilterablePopup(container0, unknownClothingTagFilterChooser);//高度120
-
-				CreateLabel(container, "Region Tags", Color.black, true);
-                for (int i = 0; i < TagFilter.ClothingRegionTags.Count; i++)
-                {
-                    CreateToggle(container, ClothingRegionTagsJsonStorable[i]);
-                    ClothingRegionTagsJsonStorable[i].setJSONCallbackFunction = OnClothingTagChange;
-                }
-                CreateLabel(container, "Other Tags", Color.black, true);
-                for (int i = 0; i < TagFilter.ClothingOtherTags.Count; i++)
-                {
-                    CreateToggle(container, ClothingOtherTagsJsonStorable[i]);
-                    ClothingOtherTagsJsonStorable[i].setJSONCallbackFunction = OnClothingTagChange;
-                }
-                //CreateLabel(container, "Extra Tags", Color.black, true);
-                //CreateToggle(container, ClothingNoTagJsonStorable);
-                //ClothingNoTagJsonStorable.setJSONCallbackFunction = OnClothingTagChange;
-
-
-                CreateLabel(container2, "Type Tags", Color.black, true);
-                for (int i = 0; i < TagFilter.ClothingTypeTags.Count; i++)
-                {
-                    CreateToggle(container2, ClothingTypeTagsJsonStorable[i]);
-                    ClothingTypeTagsJsonStorable[i].setJSONCallbackFunction = OnClothingTagChange;
-                }
-
-
-				
-			}
-
-#endregion
-
-
-            {
-				//这个放最后，因为会弹出popup窗口，否则会被挡住
-				//创作者过滤
-				var createrContainter = CreateUIContainer(-420, 0, 420, 120);
-				var list = new List<string>();
-				list.Add("All");
-				List<string> choicesList4 = list;
-				creatorFilterChooser = new JSONStorableStringChooser("creator", choicesList4, _creatorFilter, "Creator", SyncCreatorFilter);
-				creatorFilterChooser.isStorable = false;
-				creatorFilterChooser.isRestorable = false;
-				creatorPopup = CreateFilterablePopup(createrContainter, creatorFilterChooser);//高度120
-
-			}
-
+			BuildBrowseSidebar();
 		}
 		JSONStorableStringChooser unknownClothingTagFilterChooser;
 		JSONStorableStringChooser unknownHairTagFilterChooser;
@@ -3027,17 +3034,24 @@ namespace var_browser
 		static void RefreshChooser(JSONStorableStringChooser chooser, List<string> choices)
 		{
 			if (chooser == null || choices == null) return;
-			if (choices.Count == 0) choices.Add("");
+			// 第一项固定为 "" = (任意)；当前值无效时也回到 (任意)，不要默认选中第一个未知标签
+			List<string> list = new List<string>();
+			list.Add("");
+			for (int i = 0; i < choices.Count; i++)
+			{
+				string s = choices[i];
+				if (!string.IsNullOrEmpty(s) && !list.Contains(s)) list.Add(s);
+			}
 			string current = chooser.val;
-			chooser.choices = choices;
+			chooser.choices = list;
 			//只设置显示，不触发回调，否则会在这里触发一次多余的列表刷新
-			if (!string.IsNullOrEmpty(current) && choices.Contains(current))
+			if (!string.IsNullOrEmpty(current) && list.Contains(current))
 			{
 				chooser.valNoCallback = current;
 			}
 			else
 			{
-				chooser.valNoCallback = choices[0];
+				chooser.valNoCallback = "";
 			}
 		}
 		void SyncUnknownHairFilter(string s)

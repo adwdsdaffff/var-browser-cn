@@ -12,8 +12,17 @@ using System.Collections.Generic;
 
 namespace var_browser
 {
-    public class FileButton : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler, IEventSystemHandler
+    public class FileButton : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler, IPointerClickHandler, IEventSystemHandler
     {
+        // 0.19: 右键打开该包的标签编辑窗口（左键仍走原有点击加载/安装流程）
+        public void OnPointerClick(PointerEventData eventData)
+        {
+            if (eventData != null && eventData.button == PointerEventData.InputButton.Right && browser != null)
+            {
+                browser.OpenTagEditorForPath(fullPath);
+            }
+        }
+
         public void InitUI(uFileBrowser.FileButton ui)
         {
             this.button=ui.button;
@@ -147,6 +156,15 @@ namespace var_browser
             LogUtil.LogVerbose("OnClick "+this.fullPath);
             if (browser!=null)
             {
+                // 0.19: 场景条目像「确认卸载」一样点两次：第一次只把按钮文字改成「确认加载?」并在标题栏提示，
+                // 不安装依赖也不加载；3 秒内再点同一个条目才继续下面的安装 + 加载流程。
+                if (browser.IsSceneClickToLoadContext())
+                {
+                    if (!browser.BeginOrConfirmSceneLoad(this))
+                    {
+                        return;
+                    }
+                }
                 if (browser.inGame)
                 {
                     EnsureInstalled();
@@ -182,6 +200,23 @@ namespace var_browser
                     OnInstalled(true);
                     browser.OnFileClick(this);
                 }
+            }
+        }
+
+        // 场景「确认加载」状态：第一次点击时把条目文字临时换成「确认加载?」，恢复时换回原名。
+        string m_SceneLoadOriginalLabel;
+        public void SetSceneLoadConfirmLabel(bool confirming)
+        {
+            if (label == null) return;
+            if (confirming)
+            {
+                if (m_SceneLoadOriginalLabel == null) m_SceneLoadOriginalLabel = label.text;
+                label.text = "确认加载?";
+            }
+            else
+            {
+                if (m_SceneLoadOriginalLabel != null) label.text = m_SceneLoadOriginalLabel;
+                m_SceneLoadOriginalLabel = null;
             }
         }
 
@@ -372,6 +407,8 @@ namespace var_browser
             altIcon.texture = null;
             rectTransform = GetComponent<RectTransform>();
             browser = b;
+            // 按钮被复用/重新绑定到别的条目：若它正处于场景「确认加载?」状态，让浏览器先收掉
+            if (browser != null) browser.CancelSceneLoadConfirmIf(this);
             text = txt;
             textLowerInvariant = txt.ToLowerInvariant();
             fullPath = path;//这个路径是uid:子路径，这种格式
@@ -409,12 +446,12 @@ namespace var_browser
                 }
             }
             //deleteButton.transform.Find("Text").GetComponent<Text>().text = "Install In Background";
-            renameButton.transform.Find("Text").GetComponent<Text>().text = "Install In Background";
+            renameButton.transform.Find("Text").GetComponent<Text>().text = "后台安装";
             var rt = renameButton.GetComponent<RectTransform>();
             rt.sizeDelta = new Vector2(250,40);
             rt.anchoredPosition = new Vector2(-130, 130);
 
-            useFileAsTemplateToggle.transform.Find("Label").GetComponent<Text>().text = "Auto Install";
+            useFileAsTemplateToggle.transform.Find("Label").GetComponent<Text>().text = "自动安装";
 
             this.buttonImage.color = Color.white;
             if (browser.inGame)

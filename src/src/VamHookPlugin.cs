@@ -14,7 +14,7 @@ using UnityEngine.UI;
 namespace var_browser
 {
     //插件描述特性 分别为 插件ID 插件名字 插件版本(必须为数字)
-    [BepInPlugin("vam_var_browser", "var_browser", "0.18.30")]
+    [BepInPlugin("vam_var_browser", "var_browser", "0.19.0")]
     public partial class VamHookPlugin : BaseUnityPlugin //继承BaseUnityPlugin
     {
         private KeyUtil UIKey;
@@ -390,11 +390,11 @@ namespace var_browser
                 {
                     //自定义的不需要安装
                     m_FileBrowser.onlyInstalled = false;
-                    ShowFileBrowser("Custom Scene", "json", "Saves/scene", true);
+                    ShowFileBrowser("自定义场景", "json", "Saves/scene", true);
                 }
                 if (CategorySceneKey.TestKeyDown())
                 {
-                    ShowFileBrowser("Category Scene", "json", "Saves/scene");
+                    ShowFileBrowser("分类场景", "json", "Saves/scene");
                 }
             }
 
@@ -885,11 +885,11 @@ namespace var_browser
                 {
                     //自定义的不需要安装
                     m_FileBrowser.onlyInstalled = false;
-                    ShowFileBrowser("Custom Scene", "json", "Saves/scene", true);
+                    ShowFileBrowser("自定义场景", "json", "Saves/scene", true);
                 }
                 if (GUILayout.Button(UiText.T("2.Scene", "2.场景")))
                 {
-                    ShowFileBrowser("Category Scene", "json", "Saves/scene");
+                    ShowFileBrowser("分类场景", "json", "Saves/scene");
                 }
                 GUILayout.EndHorizontal();
 
@@ -1282,7 +1282,7 @@ namespace var_browser
         /// 取一个含中文字形的系统字体。找不到就返回 null，退回默认字体（方块但仍可操作）。
         /// 只在第一次调用时尝试，避免每帧都去枚举系统字体。
         /// </summary>
-        static Font GetUIFont()
+        internal static Font GetUIFont()
         {
             if (m_UIFontTried)
             {
