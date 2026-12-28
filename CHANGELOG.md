@@ -7,6 +7,19 @@
 对外发布版本为 **0.16**，一次性包含下面三节的全部改动；`0.15.1 / 0.15.2 / 0.15.3` 是 0.16 的
 内部迭代编号，保留下来便于按批次回溯问题。
 
+## 0.20.2（修复 AssetBundle 缓存写到盘符根目录）
+
+- 修复：插件初始化早期 VaM 的 `CacheManager.GetCacheDir()` 返回 `null` 时，`GetCacheRoot()` 直接拼接
+  字符串得到 `/var_browser_cache/ab`，在 Windows 上会落到当前盘根目录（实际游戏出现 `E:\var_browser_cache`）。
+  现在校验缓存目录：`CacheManager` 未就绪或返回无效路径时回退到 `<VaM安装目录>\Cache`，
+  并拒绝空路径、相对路径和盘符根目录。
+- 实际游戏验证：启动日志显示 `Loading [var_browser 0.20.2]`，启动后不再在 `E:\` 重建 `var_browser_cache`；
+  已错误生成在根目录的 27 个 `.ab` 缓存文件（554,830,770 字节）已移回
+  `<VaM>\Cache\var_browser_cache\ab` 继续复用。
+- 0.20 的全部功能、皮肤、布局、右键选项面板与依赖预览不变。
+- 版本号：`BepInPlugin` 0.20.2；AssemblyFileVersion 0.20.2.0；AssemblyInformationalVersion 0.20.2。
+- 发布 DLL：377,856 字节，md5 `eeef2570a1625272fb10a2c184e3c9eb`；发布包目录 `var browser\v0.20.2`。
+
 ## 0.20（发布版：暖白皮肤 + 完整布局 + 依赖预览/卡片体验修复）
 
 发布版本定为 0.20。把 0.20.1 开发期的布局、皮肤与修复全部并入插件源码，移除外部热加载脚本与

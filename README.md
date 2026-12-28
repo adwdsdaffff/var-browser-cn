@@ -2,13 +2,21 @@
 
 VaM（Virt-A-Mate）的 BepInEx 插件，在游戏内浏览与安装 `.var` 包、加载场景/预设、管理 Hub 下载与缺失依赖。
 
-本仓库是对上游 [sFisherE/var_browser](https://github.com/sFisherE/var_browser) `v0.15` 的持续维护分支，当前版本 **0.20**，面向中文用户。
+本仓库是对上游 [sFisherE/var_browser](https://github.com/sFisherE/var_browser) `v0.15` 的持续维护分支，当前版本 **0.20.2**，面向中文用户。
 
 ## 安装
 
 1. 关闭 VaM。
-2. 把 `release/v0.20/BepInEx` 与 `release/v0.20/Custom` 覆盖到 VaM 根目录；已装过旧版的，只覆盖 `BepInEx/plugins/var_browser.dll` 即可。
+2. 把 `release/v0.20.2/BepInEx` 与 `release/v0.20.2/Custom` 覆盖到 VaM 根目录；已装过旧版的，只覆盖 `BepInEx/plugins/var_browser.dll` 即可。
 3. 启动游戏，按 `Ctrl+Shift+V` 打开主窗口。
+
+## 0.20.2 改了什么（缓存路径修复）
+
+- 修复插件初始化早期 `CacheManager.GetCacheDir()` 尚未就绪（返回 `null`）时，AssetBundle 缓存被拼成
+  `/var_browser_cache/ab` 并写到当前盘根目录（例如 `E:\var_browser_cache`）的问题。
+- 现在缓存目录无效时回退到 `<VaM安装目录>\Cache`，并拒绝空路径、相对路径和盘符根目录；
+  已错放在根目录的缓存可整体移入 `<VaM>\Cache\var_browser_cache\ab` 继续复用。
+- 其余功能、皮肤、布局、右键选项面板与依赖预览同 0.20。
 
 ## 0.20 改了什么（发布版）
 
@@ -91,8 +99,9 @@ VaM（Virt-A-Mate）的 BepInEx 插件，在游戏内浏览与安装 `.var` 包�
 
 | 路径 | 内容 |
 |---|---|
-| `release/v0.20/` | 当前发布包（dll、I18N 语言包、README、CHANGELOG） |
-| `release/v0.19.0/` | 上一版发布包 |
+| `release/v0.20.2/` | 当前发布包（dll、I18N 语言包、README、CHANGELOG） |
+| `release/v0.20/` | 上一版发布包 |
+| `release/v0.19.0/` | 更早的发布包 |
 | `release/v0.18.30/` | 上一版发布包 |
 | `release/v0.18.29/` | 更早的发布包 |
 | `release/v0.18.28/` | 更早的发布包 |

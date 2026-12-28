@@ -14,7 +14,7 @@ using UnityEngine.UI;
 namespace var_browser
 {
     //插件描述特性 分别为 插件ID 插件名字 插件版本(必须为数字)
-[BepInPlugin("vam_var_browser", "var_browser", "0.20")]
+[BepInPlugin("vam_var_browser", "var_browser", "0.20.2")]
     public partial class VamHookPlugin : BaseUnityPlugin //继承BaseUnityPlugin
     {
         private KeyUtil UIKey;
@@ -50,9 +50,48 @@ namespace var_browser
             var setting = Settings.Instance.isVAMCacheDir;
             if (setting != null && setting.Value)
             {
-                return MVR.FileManagement.CacheManager.GetCacheDir();
+                // CacheManager.singleton 在插件初始化早期可能还没就绪，GetCacheDir() 会返回 null。
+                // 直接拼接会得到 "/var_browser_cache/ab"，在 Windows 上会落到当前盘根目录。
+                string vamCacheDir = MVR.FileManagement.CacheManager.GetCacheDir();
+                if (IsUsableCacheDir(vamCacheDir))
+                {
+                    return vamCacheDir.TrimEnd('\\', '/');
+                }
             }
-            return Directory.GetCurrentDirectory() + "/Cache";
+            // 回退到 VaM 安装目录下的 Cache（Application.dataPath = <VaM>/VaM_Data）
+            try
+            {
+                string dataPath = Application.dataPath;
+                if (!string.IsNullOrEmpty(dataPath))
+                {
+                    string gameDir = Path.GetDirectoryName(dataPath);
+                    if (!string.IsNullOrEmpty(gameDir))
+                    {
+                        return Path.Combine(gameDir, "Cache");
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return Path.Combine(Directory.GetCurrentDirectory(), "Cache");
+        }
+        static bool IsUsableCacheDir(string dir)
+        {
+            if (string.IsNullOrEmpty(dir)) return false;
+            try
+            {
+                if (!Path.IsPathRooted(dir)) return false;
+                string full = Path.GetFullPath(dir).TrimEnd('\\', '/');
+                string root = Path.GetPathRoot(full);
+                if (string.IsNullOrEmpty(root)) return false;
+                if (string.Equals(full, root.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) return false;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
         static string abCacheDir;
         public static string GetAssetBundleCacheDir()
