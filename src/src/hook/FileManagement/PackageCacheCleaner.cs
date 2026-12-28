@@ -308,5 +308,289 @@ namespace var_browser
             {
             }
         }
+
+        // ====================== 0.20: 缓存体检（只读统计 + 孤儿清理） ======================
+
+        public sealed class AuditItem
+        {
+            public string Name;
+            public string Dir;
+            public int TotalFiles;
+            public long TotalBytes;
+            public List<string> OrphanFiles = new List<string>();
+            public long OrphanBytes;
+            public bool CanCleanOrphans;
+            public bool DefaultClean;
+            public bool DeleteMeta;
+            public string Note;
+        }
+
+        public sealed class AuditReport
+        {
+            public List<AuditItem> Items = new List<AuditItem>();
+            public int TotalFiles;
+            public long TotalBytes;
+            public string BuiltAt;
+        }
+
+        /// <summary>
+        /// 缓存体检：统计缩略图 / AssetBundle / 包索引 / VaM 包缓存的体积，并算出「孤儿」——
+        /// 缩略图：匹配不到任何已注册包条目的 .vamcache（可能含 VaM 原生缓存，默认不清理）；
+        /// AB：对不上任何已注册包条目的 .ab（var_browser 自己的缓存，默认清理）；
+        /// 索引：uid 已不在注册表里的 v2/*.json（var_browser 自己的索引，默认清理）。
+        /// 只读，不动文件；清理走 DeleteAuditItem。
+        /// </summary>
+        public static AuditReport BuildAudit()
+        {
+            AuditReport report = new AuditReport();
+            report.BuiltAt = DateTime.Now.ToString("HH:mm:ss");
+            List<VarPackage> pkgs = FileManager.SnapshotPackages();
+
+            // 1) 缩略图缓存（Cache/Textures）：按（文件名去点, 大小, ToFileTime）匹配当前包条目
+            AuditItem tex = new AuditItem();
+            tex.Name = "缩略图缓存";
+            tex.CanCleanOrphans = true;
+            tex.DefaultClean = false;
+            tex.DeleteMeta = true;
+            tex.Note = "未匹配到当前包的缩略图（可能含 VaM 原生缓存）；删后首次浏览会重建，默认不勾";
+            try
+            {
+                tex.Dir = MVR.FileManagement.CacheManager.GetTextureCacheDir();
+                if (!string.IsNullOrEmpty(tex.Dir) && Directory.Exists(tex.Dir))
+                {
+                    HashSet<string> keys = new HashSet<string>();
+                    for (int p = 0; p < pkgs.Count; p++)
+                    {
+                        VarPackage pkg = pkgs[p];
+                        if (pkg == null) continue;
+                        int count = 0;
+                        try { count = pkg.CachedEntryCount; } catch { count = 0; }
+                        for (int i = 0; i < count; i++)
+                        {
+                            try
+                            {
+                                string name;
+                                long size;
+                                DateTime time;
+                                if (!pkg.TryGetCachedEntryInfo(i, out name, out size, out time)) continue;
+                                if (string.IsNullOrEmpty(name) || size <= 0) continue;
+                                string fileName = Path.GetFileName(name);
+                                if (string.IsNullOrEmpty(fileName)) continue;
+                                keys.Add(fileName.Replace('.', '_') + "|" + size + "|" + time.ToFileTime());
+                            }
+                            catch
+                            {
+                            }
+                        }
+                    }
+                    string[] all = Directory.GetFiles(tex.Dir);
+                    for (int i = 0; i < all.Length; i++)
+                    {
+                        tex.TotalFiles++;
+                        try { tex.TotalBytes += new FileInfo(all[i]).Length; } catch { }
+                    }
+                    string[] caches = Directory.GetFiles(tex.Dir, "*.vamcache");
+                    for (int i = 0; i < caches.Length; i++)
+                    {
+                        string path = caches[i];
+                        Match match = s_TextureCacheName.Match(Path.GetFileName(path));
+                        bool matched = false;
+                        if (match.Success)
+                        {
+                            matched = keys.Contains(match.Groups[1].Value + "|" + match.Groups[2].Value + "|" + match.Groups[3].Value);
+                        }
+                        if (matched) continue;
+                        long bytes = 0;
+                        try { bytes += new FileInfo(path).Length; } catch { }
+                        try { if (File.Exists(path + "meta")) bytes += new FileInfo(path + "meta").Length; } catch { }
+                        try { if (File.Exists(path + ".meta")) bytes += new FileInfo(path + ".meta").Length; } catch { }
+                        tex.OrphanFiles.Add(path);
+                        tex.OrphanBytes += bytes;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LogUtil.LogWarning("[var browser] cache audit textures failed: " + ex.Message);
+            }
+            report.Items.Add(tex);
+
+            // 2) AssetBundle 缓存（var_browser_cache/ab）：v2_<FNV1a64(request|size|time)>_<size>.ab
+            AuditItem ab = new AuditItem();
+            ab.Name = "AssetBundle 缓存";
+            ab.CanCleanOrphans = true;
+            ab.DefaultClean = true;
+            ab.Note = "var_browser 自己的 .ab 缓存；对不上当前包条目的可安全删除";
+            try
+            {
+                ab.Dir = VamHookPlugin.GetAssetBundleCacheDir();
+                if (!string.IsNullOrEmpty(ab.Dir) && Directory.Exists(ab.Dir))
+                {
+                    HashSet<string> candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    for (int p = 0; p < pkgs.Count; p++)
+                    {
+                        VarPackage pkg = pkgs[p];
+                        if (pkg == null) continue;
+                        string uid = pkg.Uid;
+                        if (string.IsNullOrEmpty(uid)) continue;
+                        string latestUid = MakeLatestUid(uid);
+                        int count = 0;
+                        try { count = pkg.CachedEntryCount; } catch { count = 0; }
+                        for (int i = 0; i < count; i++)
+                        {
+                            try
+                            {
+                                string name;
+                                long size;
+                                DateTime time;
+                                if (!pkg.TryGetCachedEntryInfo(i, out name, out size, out time)) continue;
+                                if (string.IsNullOrEmpty(name) || size <= 0) continue;
+                                string timeText = time.ToFileTimeUtc().ToString();
+                                AddAbCandidate(candidates, ab.Dir, uid + ":/" + name, size, timeText);
+                                if (!string.IsNullOrEmpty(latestUid))
+                                {
+                                    AddAbCandidate(candidates, ab.Dir, latestUid + ":/" + name, size, timeText);
+                                }
+                            }
+                            catch
+                            {
+                            }
+                        }
+                    }
+                    string[] all = Directory.GetFiles(ab.Dir);
+                    for (int i = 0; i < all.Length; i++)
+                    {
+                        string path = all[i];
+                        ab.TotalFiles++;
+                        long len = 0;
+                        try { len = new FileInfo(path).Length; } catch { }
+                        ab.TotalBytes += len;
+                        if (!candidates.Contains(path))
+                        {
+                            ab.OrphanFiles.Add(path);
+                            ab.OrphanBytes += len;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LogUtil.LogWarning("[var browser] cache audit ab failed: " + ex.Message);
+            }
+            report.Items.Add(ab);
+
+            // 3) 包索引缓存（Cache/AllPackagesJSON/v2）：uid 已不在注册表的 json
+            AuditItem idx = new AuditItem();
+            idx.Name = "包索引缓存";
+            idx.CanCleanOrphans = true;
+            idx.DefaultClean = true;
+            idx.Note = "var_browser 的 AllPackagesJSON/v2；包已不在注册表里的旧索引可删";
+            try
+            {
+                idx.Dir = CachePaths.PackageCacheDir;
+                if (Directory.Exists(idx.Dir))
+                {
+                    string[] all = Directory.GetFiles(idx.Dir);
+                    for (int i = 0; i < all.Length; i++)
+                    {
+                        idx.TotalFiles++;
+                        try { idx.TotalBytes += new FileInfo(all[i]).Length; } catch { }
+                    }
+                    string[] jsons = Directory.GetFiles(idx.Dir, "*.json");
+                    for (int i = 0; i < jsons.Length; i++)
+                    {
+                        string path = jsons[i];
+                        string uid = Path.GetFileNameWithoutExtension(path);
+                        if (FileManager.GetPackage(uid) == null)
+                        {
+                            long len = 0;
+                            try { len = new FileInfo(path).Length; } catch { }
+                            idx.OrphanFiles.Add(path);
+                            idx.OrphanBytes += len;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LogUtil.LogWarning("[var browser] cache audit index failed: " + ex.Message);
+            }
+            report.Items.Add(idx);
+
+            // 4) VaM 自己的包缓存（Cache/PackageJSON）：只统计大小，不清理
+            AuditItem vam = new AuditItem();
+            vam.Name = "VaM 包缓存";
+            vam.Dir = "Cache/PackageJSON";
+            vam.CanCleanOrphans = false;
+            vam.Note = "VaM 自己的包元数据缓存，只统计不清理";
+            try
+            {
+                if (Directory.Exists(vam.Dir))
+                {
+                    string[] all = Directory.GetFiles(vam.Dir);
+                    for (int i = 0; i < all.Length; i++)
+                    {
+                        vam.TotalFiles++;
+                        try { vam.TotalBytes += new FileInfo(all[i]).Length; } catch { }
+                    }
+                }
+            }
+            catch
+            {
+            }
+            report.Items.Add(vam);
+
+            for (int i = 0; i < report.Items.Count; i++)
+            {
+                report.TotalFiles += report.Items[i].TotalFiles;
+                report.TotalBytes += report.Items[i].TotalBytes;
+            }
+            return report;
+        }
+
+        /// <summary>删除一个体检项里的孤儿文件；返回实际删除的文件数，freedBytes 为释放字节（含配套 meta）。</summary>
+        public static int DeleteAuditItem(AuditItem item, out long freedBytes)
+        {
+            freedBytes = 0;
+            int removed = 0;
+            if (item == null || item.OrphanFiles == null) return 0;
+            for (int i = 0; i < item.OrphanFiles.Count; i++)
+            {
+                string path = item.OrphanFiles[i];
+                try
+                {
+                    FileInfo fi = new FileInfo(path);
+                    if (!fi.Exists) continue;
+                    long len = fi.Length;
+                    fi.Delete();
+                    removed++;
+                    freedBytes += len;
+                    if (item.DeleteMeta)
+                    {
+                        string[] metas = new string[] { path + "meta", path + ".meta" };
+                        for (int m = 0; m < metas.Length; m++)
+                        {
+                            try
+                            {
+                                FileInfo mi = new FileInfo(metas[m]);
+                                if (mi.Exists)
+                                {
+                                    long ml = mi.Length;
+                                    mi.Delete();
+                                    freedBytes += ml;
+                                }
+                            }
+                            catch
+                            {
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+            return removed;
+        }
     }
 }

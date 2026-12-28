@@ -14,12 +14,12 @@ namespace var_browser
 {
     public class FileButton : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler, IPointerClickHandler, IEventSystemHandler
     {
-        // 0.19: 右键打开该包的标签编辑窗口（左键仍走原有点击加载/安装流程）
+        // 0.20: 右键卡片 = 点卡片右上角的齿轮，打开同一个 OptionsPanel（后台安装/卸载/收藏/自动安装/隐藏）
         public void OnPointerClick(PointerEventData eventData)
         {
             if (eventData != null && eventData.button == PointerEventData.InputButton.Right && browser != null)
             {
-                browser.OpenTagEditorForPath(fullPath);
+                if (m_OptionsButton != null) m_OptionsButton.onClick.Invoke();
             }
         }
 
@@ -28,6 +28,7 @@ namespace var_browser
             this.button=ui.button;
             this.button.onClick.RemoveAllListeners();
             this.buttonImage=ui.buttonImage;
+            UiTheme.StyleCard(this.buttonImage);
             this.fileIcon=ui.fileIcon;
             this.altIcon=ui.altIcon;
             this.label=ui.label;
@@ -39,6 +40,100 @@ namespace var_browser
             this.useFileAsTemplateToggle = ui.useFileAsTemplateToggle;
             this.fullPathLabel=ui.fullPathLabel;
             this.rectTransform=ui.rectTransform;
+            // 0.20.1: 卡片「齿轮」是 prefab 里的 OptionsButton（点击经 UIHoverPopup.TogglePopup 打开 OptionsPanel）。
+            // 它不在原生 uFileBrowser.FileButton 的字段里，按节点名取；默认隐藏，悬停卡片才显示。
+            m_OptionsButtonTransform = transform.Find("OptionsButton");
+            if (m_OptionsButtonTransform != null)
+            {
+                m_OptionsButton = m_OptionsButtonTransform.GetComponent<Button>();
+                // 齿轮从原生的右下角挪到卡片右上角（mockup 位置），命中区 50×50 不变
+                RectTransform ort = m_OptionsButtonTransform as RectTransform;
+                if (ort != null)
+                {
+                    ort.anchorMin = new Vector2(1f, 1f);
+                    ort.anchorMax = new Vector2(1f, 1f);
+                    ort.pivot = new Vector2(0.5f, 0.5f);
+                    ort.anchoredPosition = new Vector2(-35f, -35f);
+                }
+                m_AllowOptions = true;
+            }
+            EnsureTagEditButton();
+            ApplyOptionsPanelChrome();
+            // 新挂上的组件先按「未悬停」处理，等真正的 OnPointerEnter / OnEnable 再判断
+            m_PointerInside = false;
+            RefreshBadgeVisibility();
+        }
+
+        // 0.20: 齿轮选项面板统一成皮肤面板；收藏/隐藏等长标签缩小并自适应，避免被面板/按钮裁切
+        void ApplyOptionsPanelChrome()
+        {
+            Transform panel = transform.Find("OptionsPanel");
+            if (panel == null) return;
+            Image img = panel.GetComponent<Image>();
+            if (img != null) UiTheme.StyleImage(img, UiTheme.DepPanelBg, Color.white);
+            FitOptionToggleLabel(favoriteToggle);
+            FitOptionToggleLabel(hiddenToggle);
+        }
+
+        static void FitOptionToggleLabel(Toggle tg)
+        {
+            if (tg == null) return;
+            Transform lbl = tg.transform.Find("Label");
+            if (lbl == null) return;
+            Text t = lbl.GetComponent<Text>();
+            if (t == null) return;
+            t.fontSize = 20;
+            t.resizeTextForBestFit = true;
+            t.resizeTextMinSize = 13;
+            t.resizeTextMaxSize = 20;
+            t.horizontalOverflow = HorizontalWrapMode.Wrap;
+            t.color = UiTheme.Ink;
+        }
+
+        // 0.20: 「编辑标签」放进齿轮选项面板（左侧一列，自动安装开关上方）
+        void EnsureTagEditButton()
+        {
+            Transform panel = transform.Find("OptionsPanel");
+            if (panel == null || panel.Find("TagEditButton") != null) return;
+            Transform template = panel.Find("RenameButton");
+            if (template == null) return;
+            GameObject go = UnityEngine.Object.Instantiate(template.gameObject, panel);
+            if (go == null) return;
+            go.name = "TagEditButton";
+            go.SetActive(true);
+            RectTransform rt = go.transform as RectTransform;
+            if (rt != null)
+            {
+                rt.anchorMin = new Vector2(0f, 0f);
+                rt.anchorMax = new Vector2(0f, 0f);
+                rt.pivot = new Vector2(0.5f, 0.5f);
+                rt.anchoredPosition = new Vector2(85f, 130f);
+                rt.sizeDelta = new Vector2(160f, 40f);
+                rt.localScale = Vector3.one;
+                rt.localRotation = Quaternion.identity;
+            }
+            Transform tt = go.transform.Find("Text");
+            if (tt != null)
+            {
+                Text tx = tt.GetComponent<Text>();
+                if (tx != null)
+                {
+                    tx.text = "编辑标签";
+                    tx.alignment = TextAnchor.MiddleCenter;
+                    tx.color = new Color(0.20f, 0.20f, 0.20f, 1f);
+                }
+            }
+            Button b = go.GetComponent<Button>();
+            if (b != null)
+            {
+                b.onClick.RemoveAllListeners();
+                b.onClick.AddListener(OnEditTagsClick);
+            }
+        }
+
+        void OnEditTagsClick()
+        {
+            if (browser != null) browser.OpenTagEditorForPath(fullPath);
         }
 
         public Button button;
@@ -83,9 +178,66 @@ namespace var_browser
         public string imgPath;
 
         private FileBrowser browser;
+        // ---- 0.20.1 P3: 卡片角标默认隐藏，鼠标悬停在卡片上时才显示 ----
+        // 角标 = 后台安装(renameButton) / 卸载(deleteButton) / 收藏(favoriteToggle) /
+        //       自动安装(useFileAsTemplateToggle) / 隐藏(hiddenToggle)。
+        // “允许显示”由 Set()/RefreshInstallStatus()/RefreshUninstallButton() 维护（原来是直接 SetActive），
+        // 真正显隐还要 && m_PointerInside，所以没有 hover 的卡片不会常驻一排按钮。
+        bool m_PointerInside;
+        bool m_AllowRename, m_AllowDelete, m_AllowFavorite, m_AllowAutoInstall, m_AllowHidden;
+        Transform m_OptionsButtonTransform;
+        Button m_OptionsButton;
+        bool m_AllowOptions;
+
+        void ApplyBadge(GameObject go, bool allowed)
+        {
+            if (go == null) return;
+            bool active = allowed && m_PointerInside;
+            if (go.activeSelf != active) go.SetActive(active);
+        }
+
+        void RefreshBadgeVisibility()
+        {
+            if (renameButton != null) ApplyBadge(renameButton.gameObject, m_AllowRename);
+            if (deleteButton != null) ApplyBadge(deleteButton.gameObject, m_AllowDelete);
+            if (favoriteToggle != null) ApplyBadge(favoriteToggle.gameObject, m_AllowFavorite);
+            if (useFileAsTemplateToggle != null) ApplyBadge(useFileAsTemplateToggle.gameObject, m_AllowAutoInstall);
+            if (hiddenToggle != null) ApplyBadge(hiddenToggle.gameObject, m_AllowHidden);
+            if (m_OptionsButtonTransform != null) ApplyBadge(m_OptionsButtonTransform.gameObject, m_AllowOptions);
+        }
+
+        // 卡片（及其池化复用）被重新 SetActive(true)/显示时，若鼠标已经在卡片范围内，
+        // EventSystem 可能不会补发 OnPointerEnter（它认为目标没变），这里按屏幕坐标补一次判断。
+        bool IsPointerOverCard()
+        {
+            try
+            {
+                RectTransform rt = transform as RectTransform;
+                if (rt == null) return false;
+                Canvas canvas = GetComponentInParent<Canvas>();
+                Camera cam = null;
+                if (canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay)
+                {
+                    cam = canvas.worldCamera;
+                }
+                return RectTransformUtility.RectangleContainsScreenPoint(rt, Input.mousePosition, cam);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        void SetRenameBadge(bool allowed) { m_AllowRename = allowed; ApplyBadge(renameButton != null ? renameButton.gameObject : null, allowed); }
+        void SetDeleteBadge(bool allowed) { m_AllowDelete = allowed; ApplyBadge(deleteButton != null ? deleteButton.gameObject : null, allowed); }
+        void SetFavoriteBadge(bool allowed) { m_AllowFavorite = allowed; ApplyBadge(favoriteToggle != null ? favoriteToggle.gameObject : null, allowed); }
+        void SetAutoInstallBadge(bool allowed) { m_AllowAutoInstall = allowed; ApplyBadge(useFileAsTemplateToggle != null ? useFileAsTemplateToggle.gameObject : null, allowed); }
+        void SetHiddenBadge(bool allowed) { m_AllowHidden = allowed; ApplyBadge(hiddenToggle != null ? hiddenToggle.gameObject : null, allowed); }
 
         public void OnPointerEnter(PointerEventData eventData)
         {
+            m_PointerInside = true;
+            RefreshBadgeVisibility();
             if ((bool)browser)
             {
                 browser.OnFilePointerEnter(this);
@@ -94,6 +246,8 @@ namespace var_browser
 
         public void OnPointerExit(PointerEventData eventData)
         {
+            m_PointerInside = false;
+            RefreshBadgeVisibility();
             if ((bool)browser)
             {
                 browser.OnFilePointerExit(this);
@@ -376,6 +530,22 @@ namespace var_browser
             }
             if (flag)
             {
+                // 0.20: 写入审计日志（安装 / 卸载）
+                try
+                {
+                    VarPackage auditPkg = null;
+                    VarFileEntry auditVfe = fileEntry as VarFileEntry;
+                    if (auditVfe != null) auditPkg = auditVfe.Package;
+                    if (auditPkg == null)
+                    {
+                        SystemFileEntry auditSfe = fileEntry as SystemFileEntry;
+                        if (auditSfe != null) auditPkg = auditSfe.package;
+                    }
+                    if (auditPkg != null) AuditLog.Log(b ? "安装" : "卸载", 1, FileManager.PackageFileBytes(auditPkg), auditPkg.Uid);
+                }
+                catch
+                {
+                }
                 MVR.FileManagement.FileManager.Refresh();
                 //刷新自己，这里会发事件出来
                 var_browser.FileManager.Refresh();
@@ -388,9 +558,15 @@ namespace var_browser
         void OnEnable()
         {
             MessageKit.addObserver(MessageDef.FileManagerRefresh, OnFileManagerRefresh);
+            // 列表重建/池化复用时会先 SetActive(false) 再立刻 SetActive(true)，EventSystem 不一定会补发
+            // OnPointerEnter；这里按鼠标坐标自检一下，避免鼠标还停在卡片上但角标不出现。
+            m_PointerInside = IsPointerOverCard();
+            RefreshBadgeVisibility();
         }
         void OnDisable()
         {
+            // 池化/重绑后不保留 hover 状态：下次真正悬停时再由 OnPointerEnter 打开角标
+            m_PointerInside = false;
             MessageKit.removeObserver(MessageDef.FileManagerRefresh, OnFileManagerRefresh);
         }
         void OnFileManagerRefresh()
@@ -448,49 +624,50 @@ namespace var_browser
             //deleteButton.transform.Find("Text").GetComponent<Text>().text = "Install In Background";
             renameButton.transform.Find("Text").GetComponent<Text>().text = "后台安装";
             var rt = renameButton.GetComponent<RectTransform>();
-            rt.sizeDelta = new Vector2(250,40);
-            rt.anchoredPosition = new Vector2(-130, 130);
+            // 0.20: 右列标准按钮宽 160（与卸载/编辑标签对齐），避免和左侧「编辑标签」重叠
+            rt.sizeDelta = new Vector2(160,40);
+            rt.anchoredPosition = new Vector2(-90, 130);
 
             useFileAsTemplateToggle.transform.Find("Label").GetComponent<Text>().text = "自动安装";
 
             this.buttonImage.color = Color.white;
             if (browser.inGame)
             {
-                deleteButton.gameObject.SetActive(false);
+                SetDeleteBadge(false);
                 deleteButton.onClick.RemoveAllListeners();
                 deleteButton.onClick.AddListener(OnUninstallClick);
 
-                renameButton.gameObject.SetActive(true);
+                SetRenameBadge(true);
                 renameButton.onClick.RemoveAllListeners();
                 renameButton.onClick.AddListener(InstallInBackground);
 
-                hiddenToggle.gameObject.SetActive(false);
+                SetHiddenBadge(false);
 
-                favoriteToggle.gameObject.SetActive(false);
+                SetFavoriteBadge(false);
 
-                useFileAsTemplateToggle.gameObject.SetActive(false);
+                SetAutoInstallBadge(false);
 
                 // 0.18.27: 场景/服装列表也要按当前条目重算颜色，避免池化复用残留上一条的“已安装”蓝
                 RefreshInstallStatus();
             }
             else
             {
-                deleteButton.gameObject.SetActive(false);//ensureInstallButton
+                SetDeleteBadge(false);//ensureInstallButton
                 deleteButton.onClick.RemoveAllListeners();
                 deleteButton.onClick.AddListener(OnUninstallClick);
 
-                renameButton.gameObject.SetActive(true);
+                SetRenameBadge(true);
                 renameButton.onClick.RemoveAllListeners();
                 renameButton.onClick.AddListener(InstallInBackground);
 
-                hiddenToggle.gameObject.SetActive(false);
+                SetHiddenBadge(false);
                 //是否喜爱
-                favoriteToggle.gameObject.SetActive(true);
+                SetFavoriteBadge(true);
                 favoriteToggle.onValueChanged.RemoveAllListeners();
                 favoriteToggle.isOn = favorite;
                 favoriteToggle.onValueChanged.AddListener(OnFavoriteChange);
                 //安装
-                useFileAsTemplateToggle.gameObject.SetActive(true);
+                SetAutoInstallBadge(true);
                 useFileAsTemplateToggle.onValueChanged.RemoveAllListeners();
                 useFileAsTemplateToggle.isOn = isAutoInstall;
                 useFileAsTemplateToggle.onValueChanged.AddListener(OnSetAutoInstall);
@@ -628,12 +805,12 @@ namespace var_browser
             VarPackage pkg = GetPackageOfEntry(fileEntry);
             if (pkg == null || !pkg.Path.StartsWith("AddonPackages/"))
             {
-                deleteButton.gameObject.SetActive(false);
+                SetDeleteBadge(false);
                 return;
             }
 
             bool inUse = IsPackageInUse(pkg);
-            deleteButton.gameObject.SetActive(true);
+            SetDeleteBadge(true);
             deleteButton.interactable = !inUse;
             Transform textTransform = deleteButton.transform.Find("Text");
             Text txt = textTransform != null ? textTransform.GetComponent<Text>() : null;
@@ -732,15 +909,16 @@ namespace var_browser
             RefreshInstallStatus();
         }
 
-        void ExecuteUninstall(VarPackage pkg)
-        {
-            bool dirty = pkg.UninstallSelf();
-            if (dirty)
-            {
-                LogUtil.Log("[var browser] uninstalled package " + pkg.Uid);
-                MVR.FileManagement.FileManager.Refresh();
-                var_browser.FileManager.Refresh();
-            }
+	void ExecuteUninstall(VarPackage pkg)
+	{
+		bool dirty = pkg.UninstallSelf();
+		if (dirty)
+		{
+			LogUtil.Log("[var browser] uninstalled package " + pkg.Uid);
+			try { AuditLog.Log("卸载", 1, FileManager.PackageFileBytes(pkg), pkg.Uid); } catch { }
+			MVR.FileManagement.FileManager.Refresh();
+			var_browser.FileManager.Refresh();
+		}
         }
 
         static int CountScenes(VarPackage pkg)

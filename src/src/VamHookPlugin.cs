@@ -14,7 +14,7 @@ using UnityEngine.UI;
 namespace var_browser
 {
     //插件描述特性 分别为 插件ID 插件名字 插件版本(必须为数字)
-    [BepInPlugin("vam_var_browser", "var_browser", "0.19.0")]
+[BepInPlugin("vam_var_browser", "var_browser", "0.20")]
     public partial class VamHookPlugin : BaseUnityPlugin //继承BaseUnityPlugin
     {
         private KeyUtil UIKey;
@@ -210,6 +210,8 @@ namespace var_browser
             }
             MVR.FileManagement.FileManager.RegisterInternalSecureWritePath("AllPackages");
 
+            // 0.20: 启动时定期清理审计日志（只保留最近 7 天、最多 200 条）
+            AuditLog.PruneOnStartup();
 
         }
 		/// <summary>
@@ -818,219 +820,6 @@ namespace var_browser
 			m_HiddenStartScreen.Clear();
 		}
 
-        private void DragWnd(int windowsid)
-        {
-            //v0.18.25: 标题栏拖动改到 OnGUI 开头自己处理（HandleWindowDrag）。
-            //原来这里是 GUI.DragWindow(new Rect(0, 0, m_Rect.width, 20))：
-            //它拿屏幕像素的鼠标 delta 去推未缩放的窗口矩形，缩放后拖动速度和鼠标对不上；
-            //而且在窗口函数里改位置晚于本帧的缩放矩阵，拖动时画面会抖。
-
-            GUILayout.BeginHorizontal();
-            //v0.17(#10-3): 缩放控件挪到最左边并固定宽度。
-            //原来是 [状态文本][+][-]，包数或进度一变长就把 +/- 顶开，
-            //用户看到的"缩放+- 前面数字错位"就是这个。文本改到后面，长了自然右移。
-            //v0.18.25: 已经顶到“屏幕装得下的最大倍率”时禁用 +，免得点了没反应还不知道为什么
-            GUI.enabled = DisplayScale < MaxUserScale - 0.05f;
-            if (GUILayout.Button("+", GUILayout.Width(20)))
-            {
-                if (MiniMode)
-                {
-                    m_UIScale = 1;
-                    MiniMode = false;
-                    //m_Rect.height = 450;
-                }
-                else
-                {
-                    //上限不再是写死的 3x，而是“当前窗口尺寸下屏幕能完整容下的最大倍率”：
-                    //再放大就必然要把窗口顶到屏幕外，没有意义。
-                    //v0.18.26: 这里比的是“相对默认大小”的用户倍率，不是绝对像素倍率
-                    float cap = MaxUserScale;
-                    if (m_UIScale < cap)
-                    {
-                        m_UIScale = Mathf.Min(m_UIScale + 0.2f, cap);
-                    }
-                }
-                Settings.Instance.UIScale.Value = m_UIScale;
-                RestrcitUIRect();
-            }
-            GUI.enabled = true;
-            //固定宽度显示当前倍率，避免浮点累积导致显示跳变；显示的是实际生效的倍率
-            GUILayout.Label(string.Format("{0:0.0}x", DisplayScale), GUILayout.Width(40));
-            if (GUILayout.Button("-", GUILayout.Width(20)))
-            {
-                //从“看得见的倍率”往下减：内容变多把倍率压过时，第一下也照样有反应
-                m_UIScale = DisplayScale - 0.2f;
-                if (m_UIScale < 1)
-                {
-                    MiniMode = true;
-                    m_Rect.height = 50;
-                }
-                m_UIScale = Mathf.Max(m_UIScale, 1);
-
-                Settings.Instance.UIScale.Value = m_UIScale;
-                RestrcitUIRect();
-            }
-            GUILayout.Label(string.Format("<color=#00FF00><b>{0}</b></color> {1}", FileManager.s_InstalledCount, prograssText));
-            GUILayout.EndHorizontal();
-            //工程侧: 补丁降级后把受影响的功能列出来，避免用户以为功能坏了却查不到原因
-            if (!MiniMode && UnavailableFeatures != null && UnavailableFeatures.Count > 0)
-            {
-                GUILayout.Label(string.Format(UiText.T("<color=#FFAA00>Some features unavailable: {0} (see BepInEx log)</color>", "<color=#FFAA00>部分功能不可用: {0}（详见 BepInEx 日志）</color>"), string.Join(", ", UnavailableFeatures.ToArray())));
-            }
-            if (MiniMode)
-            {
-                GUILayout.BeginHorizontal();
-                GUI.enabled = m_FileBrowser != null;
-                if (GUILayout.Button(UiText.T("1.Scene", "1.场景")))
-                {
-                    //自定义的不需要安装
-                    m_FileBrowser.onlyInstalled = false;
-                    ShowFileBrowser("自定义场景", "json", "Saves/scene", true);
-                }
-                if (GUILayout.Button(UiText.T("2.Scene", "2.场景")))
-                {
-                    ShowFileBrowser("分类场景", "json", "Saves/scene");
-                }
-                GUILayout.EndHorizontal();
-
-                return;
-            }
-
-            GUILayout.Label(string.Format(UiText.T("Show/Hide:{0}", "显示/隐藏:{0}"), UIKey.keyPattern));
-            // A: 界面已出但扫描还在跑时给一句提示，按钮要等扫描完成才显示
-            if (m_UIInited && !m_FileManagerInited)
-            {
-                GUILayout.Label(UiText.T("Scanning packages...", "正在扫描包…"));
-            }
-
-            if (m_FileManagerInited && m_UIInited)
-            {
-                if (m_FileBrowser != null && m_FileBrowser.window.activeSelf)
-                    GUI.enabled = false;
-
-                {
-                    GUILayout.BeginHorizontal();
-                    if (GUILayout.Button(UiText.T("Refresh", "刷新")))
-                    {
-                        Refresh();
-                    }
-                    if (GUILayout.Button(UiText.T("GC", "清理内存")))
-                    {
-                        //MethodInfo onDestroyMethod = typeof(ImageLoaderThreaded).GetMethod("OnDestroy", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                        //onDestroyMethod.Invoke(ImageLoaderThreaded.singleton, new object[0] { });
-                        //CustomImageLoaderThreaded.singleton.OnDestroy();
-                        DAZMorphMgr.singleton.cache.Clear();
-                        ImageLoadingMgr.singleton.ClearCache();
-
-                        GC.Collect();
-                        Resources.UnloadUnusedAssets();
-                    }
-                    GUILayout.EndHorizontal();
-                    Settings.Instance.ReduceTextureSize.Value = GUILayout.Toggle(Settings.Instance.ReduceTextureSize.Value, UiText.T("Reduce Texture Size", "缩小纹理尺寸"));
-
-                    //if (GUILayout.Button("HeapDump"))
-                    //{
-                    //    //UnityHeapDump.Create();
-                    //    new UnityHeapCrawler.HeapSnapshotCollector().Start();
-                    //}
-                    if (GUILayout.Button(UiText.T("Remove Invalid Vars", "清理无效包")))
-                    {
-                        RemoveInvalidVars();
-                    }
-                    Color color = GUI.contentColor;
-                    GUI.contentColor = Color.red;
-                    if (GUILayout.Button(UiText.T("Remove Old Version", "清理旧版本")))
-                    {
-                        RemoveOldVersion();
-                    }
-                    GUI.contentColor = color;
-
-                    if (GUILayout.Button(UiText.T("Uninstall All", "全部卸载")))
-                    {
-                        UninstallAll();
-                    }
-                    if (GUILayout.Button(UiText.T("Hub Browse", "Hub 浏览")))
-                    {
-                        OpenHubBrowse();
-                    }
-                }
-                GUI.enabled = true;
-
-                GUILayout.Label(UiText.T("Custom", "自定义"));
-                if (GUILayout.Button(string.Format(UiText.T("Scene({0})", "场景({0})"), CustomSceneKey.keyPattern, GUILayout.MaxWidth(150))))
-                {
-                    OpenCustomScene();
-                }
-                if (GUILayout.Button(UiText.T("Saved Person", "已存人物")))
-                {
-                    OpenCustomSavedPerson();
-                }
-                if (GUILayout.Button(UiText.T("Person Preset", "人物预设")))
-                {
-                    OpenPersonPreset();
-                }
-                GUILayout.Label(UiText.T("Category", "分类"));
-                if (GUILayout.Button(string.Format(UiText.T("Scene({0})", "场景({0})"), CategorySceneKey.keyPattern, GUILayout.MaxWidth(150))))
-                {
-                    OpenCategoryScene();
-                }
-                GUILayout.BeginHorizontal();
-
-                if (GUILayout.Button(UiText.T("Clothing", "服装"), GUILayout.Width(75)))
-                {
-                    OpenCategoryClothing();
-                }
-                if (GUILayout.Button(UiText.T("Hair", "头发"), GUILayout.Width(75)))
-                {
-                    OpenCategoryHair();
-                }
-                GUILayout.EndHorizontal();
-                GUILayout.BeginHorizontal();
-                if (GUILayout.Button(UiText.T("Pose", "姿势"), GUILayout.Width(75)))
-                {
-                    OpenCategoryPose();
-                }
-                GUILayout.Space(80);
-                GUILayout.EndHorizontal();
-                //GUILayout.Label("Plugin");
-                //if (GUILayout.Button("Plugin"))
-                //{
-                //    ShowFileBrowser("Select Plugins To Install", "cs", "Custom/Scripts",false, false);
-                //}
-                GUILayout.Label(UiText.T("Preset", "预设"));
-                GUILayout.BeginHorizontal();
-                if (GUILayout.Button(UiText.T("Person", "人物"), GUILayout.Width(75)))
-                {
-                    OpenPresetPerson();
-                }
-                if (GUILayout.Button(UiText.T("Clothing", "服装"), GUILayout.Width(75)))
-                {
-                    OpenPresetClothing();
-                }
-                GUILayout.EndHorizontal();
-
-                GUILayout.BeginHorizontal();
-                if (GUILayout.Button(UiText.T("Hair", "头发"), GUILayout.Width(75)))
-                {
-                    OpenPresetHair();
-                }
-                if (GUILayout.Button(UiText.T("Other", "其他"), GUILayout.Width(75)))
-                {
-                    OpenPresetOther();
-                }
-                GUILayout.EndHorizontal();
-
-                GUILayout.Label(UiText.T("Misc", "杂项"));
-                if (GUILayout.Button(UiText.T("AssetBundle", "资源包")))
-                {
-                    OpenMiscCUA();
-                }
-                if (GUILayout.Button(UiText.T("All", "全部")))
-                {
-                    OpenMiscAll();
-                }
-            }
-        }
         void ShowFileBrowser(string title, string fileFormat, string path, bool inGame = false, bool selectOnClick = true)
         {
             SuperController.singleton.ActivateWorldUI();
@@ -1095,9 +884,17 @@ namespace var_browser
                 {
                     //v0.18.25: 先夹位置再算矩阵。缩放矩阵的平移量取决于本帧最终的 m_Rect，
                     //顺序反了就会用上一帧的位置画本帧的窗口，跟手感和抖动都会出问题。
-                    RestrcitUIRect();
-                    ApplyUIScale();
-                    m_Rect = GUILayout.Window(0, m_Rect, DragWnd, UiText.T("dragable area", "var browser（可拖动）"));
+				RestrcitUIRect();
+				ApplyUIScale();
+				// 0.20: 缓存体检 / 操作记录 / 确认框收起后，GUILayout.Window 不会自动缩回上一帧的尺寸；
+				// 把宽高重置成最小值，让这一帧按当前内容重新量一次，窗口就会缩回正常大小。
+				if (m_WindowResizePending)
+				{
+					m_WindowResizePending = false;
+					m_Rect.width = 140f;
+					m_Rect.height = 40f;
+				}
+				m_Rect = GUILayout.Window(0, m_Rect, DragWnd, UiText.T("dragable area", "var browser（可拖动）"));
 
                 }
             }

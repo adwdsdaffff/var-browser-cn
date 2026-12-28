@@ -27,6 +27,7 @@ namespace var_browser
             public bool IsSpacer; // 纯空白间隙行
             public bool Half;     // 标签按钮：两列排布（相邻两个 Half 行并到同一行）
             public SideRow Second; // 两列行的右格（null = 右格空着，左格保留半宽）
+            public SideRow Third;  // 三列行（仅作者/标签/路径 页签用）的第三格
         }
 
         SideTab _sideTab = SideTab.Author;
@@ -38,6 +39,7 @@ namespace var_browser
         readonly List<Text> _sideHeaders = new List<Text>();
         // 两列标签行用的横向行容器（每行放 1~2 个按钮）
         readonly List<RectTransform> _sidePairContainers = new List<RectTransform>();
+        readonly List<RectTransform> _sideGapRows = new List<RectTransform>();
 
         string _pathFilter = null;
         readonly HashSet<string> _userTagFilter = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -167,7 +169,8 @@ namespace var_browser
             creatorFilterChooser.isRestorable = false;
 
             UserTagStore.EnsureLoaded();
-            _sideContainer = CreateUIContainer(-420, -10, 420, 1560);
+            // 0.20.1（mockup 骨架）：左侧栏挪进主面板内部左上，加宽到 560（实机截图热调值）
+            _sideContainer = CreateUIContainer(36, -106, 420, 1504);
             if (_sideContainer != null)
             {
                 _sideContainer.gameObject.SetActive(true);
@@ -181,6 +184,8 @@ namespace var_browser
             CloseTagEditor();
             // 新打开浏览器时清掉上一次残留的场景确认加载状态
             ClearSceneLoadConfirmState();
+            // 0.20: 收起右下角依赖预览并清掉缓存（下次悬停重新算）
+            ClearDependencyPreviewCache();
             if (inGame)
             {
                 // Custom Scene 是本地 Saves/scene 文件：没有包目录/作者/包标签，
@@ -346,9 +351,18 @@ namespace var_browser
                 LayoutElement le = go.AddComponent<LayoutElement>();
                 le.preferredHeight = 48f;
                 le.minHeight = 48f;
-                le.preferredWidth = 450f;
+                le.preferredWidth = 550f;
                 le.minWidth = 120f;
                 le.flexibleWidth = 1f;
+                if (index == 0)
+                {
+                    // 作者/标签/路径 的浅暖灰圆角轨道（选中项是上面的白色圆角块）
+                    Image track = go.AddComponent<Image>();
+                    UiTheme.StyleImage(track, UiTheme.TabTrackBg, Color.white);
+                    track.raycastTarget = false;
+                    h.padding = new RectOffset(6, 6, 5, 5);
+                    h.spacing = 4f;
+                }
                 go.SetActive(false);
                 _sidePairContainers.Add(rt);
             }
@@ -396,6 +410,8 @@ namespace var_browser
             if (_sideContainer == null) return;
             EnsureSideButtons();
             if (_sideButtons.Count == 0) return;
+            VerticalLayoutGroup vlg = _sideContainer.GetComponent<VerticalLayoutGroup>();
+            if (vlg != null && Mathf.Abs(vlg.spacing - SkinSidebarSpacing) > 0.01f) vlg.spacing = SkinSidebarSpacing;
 
             if (inGame && _sideTab != SideTab.Tags) _sideTab = SideTab.Tags;
 
@@ -407,12 +423,41 @@ namespace var_browser
             //   二级区标题：作者 / 标签 / 目录
             //   二级列表（作者列表 / 标签选项 / 目录列表，分页）
             List<SideRow> pinned = new List<SideRow>();
+            List<SideRow> footer = new List<SideRow>(); // 预设分组：按 mockup 放到作者列表下面
             if (!inGame)
             {
-                pinned.Add(HeaderRow("筛选"));
-                AddTabRow(pinned, "作者", SideTab.Author);
-                AddTabRow(pinned, "标签", SideTab.Tags);
-                AddTabRow(pinned, "路径", SideTab.Path);
+                // 0.20.1（mockup 骨架）：三个页签排成一行：作者｜标签｜路径
+                List<SideRow> tabRows = new List<SideRow>();
+                AddTabRow(tabRows, "作者", SideTab.Author);
+                AddTabRow(tabRows, "标签", SideTab.Tags);
+                AddTabRow(tabRows, "路径", SideTab.Path);
+                if (tabRows.Count == 3)
+                {
+                    tabRows[0].Second = tabRows[1];
+                    tabRows[0].Third = tabRows[2];
+                    pinned.Add(tabRows[0]);
+                }
+                else
+                {
+                    pinned.AddRange(BuildPairRows(tabRows));
+                }
+                // 0.20: 筛选预设（保存 / 应用 / 管理）。最多常驻显示 3 个，其余到「预设管理」里删。
+                List<FilterPreset> presets = FilterPresetStore.GetAll();
+                footer.Add(HeaderRow("预设 · " + presets.Count));
+                int presetShown = Math.Min(presets.Count, PresetMaxRows);
+                for (int pi = 0; pi < presetShown; pi++)
+                {
+                    FilterPreset captured = presets[pi];
+                    footer.Add(ButtonRow((IsPresetActive(captured) ? "> " : "▶ ") + captured.Name, delegate
+                    {
+                        ApplyPreset(captured);
+                    }));
+                }
+                if (presets.Count > presetShown)
+                {
+                    footer.Add(HeaderRow("…还有 " + (presets.Count - presetShown) + " 个预设，点下方管理"));
+                }
+                footer.Add(ButtonRow(presets.Count == 0 ? "保存当前筛选…" : "预设管理（保存 / 删除）…", OpenPresetBar));
             }
 
             List<SideRow> content;
@@ -433,7 +478,7 @@ namespace var_browser
                 display.Add(HeaderRow(sectionTitle));
             }
 
-            int maxContent = SideListMaxRows - display.Count;
+            int maxContent = SideListMaxRows - display.Count - footer.Count;
             if (maxContent < 1) maxContent = 1;
             if (content.Count <= maxContent)
             {
@@ -461,6 +506,7 @@ namespace var_browser
                     display.Add(ButtonRow("下一页", delegate { OnSidePageDelta(delta); }));
                 }
             }
+            display.AddRange(footer);
 
             int buttonIndex = 0;
             int headerIndex = 0;
@@ -475,6 +521,7 @@ namespace var_browser
                     Text ht = GetSideHeader(headerIndex++);
                     ht.gameObject.SetActive(true);
                     ht.text = row.Label ?? "";
+                    ht.color = UiTheme.Ink;
                     LayoutElement hle = ht.GetComponent<LayoutElement>();
                     if (hle != null)
                     {
@@ -494,7 +541,7 @@ namespace var_browser
                     {
                         ple.preferredHeight = 48f;
                         ple.minHeight = 48f;
-                        ple.preferredWidth = 450f;
+                        ple.preferredWidth = 550f;
                         ple.flexibleWidth = 1f;
                     }
                     if (buttonIndex >= _sideButtons.Count) break;
@@ -514,6 +561,8 @@ namespace var_browser
                     }
                     StyleSideButtonText(lb, true);
                     BindSideButton(lb, row);
+                    bool lbSel = row.Third != null ? (row.Label == ActiveSideTabLabel()) : row.Label.StartsWith(">");
+                    UiTheme.StyleLeftButton(lb, row.Third != null, lbSel);
                     if (row.Second != null && buttonIndex < _sideButtons.Count)
                     {
                         UIDynamicButton rb = _sideButtons[buttonIndex];
@@ -532,6 +581,28 @@ namespace var_browser
                         }
                         StyleSideButtonText(rb, true);
                         BindSideButton(rb, row.Second);
+                        bool rbSel = row.Third != null ? (row.Second.Label == ActiveSideTabLabel()) : row.Second.Label.StartsWith(">");
+                        UiTheme.StyleLeftButton(rb, row.Third != null, rbSel);
+                    }
+                    if (row.Third != null && buttonIndex < _sideButtons.Count)
+                    {
+                        UIDynamicButton tb = _sideButtons[buttonIndex];
+                        LayoutElement tle = buttonIndex < _sideLayouts.Count ? _sideLayouts[buttonIndex] : null;
+                        buttonIndex++;
+                        tb.gameObject.SetActive(true);
+                        tb.transform.SetParent(pc, false);
+                        tb.label = row.Third.Label;
+                        if (tle != null)
+                        {
+                            tle.preferredHeight = 48f;
+                            tle.minHeight = 48f;
+                            tle.preferredWidth = 200f;
+                            tle.flexibleWidth = 1f;
+                            tle.minWidth = 100f;
+                        }
+                        StyleSideButtonText(tb, true);
+                        BindSideButton(tb, row.Third);
+                        UiTheme.StyleLeftButton(tb, true, row.Third.Label == ActiveSideTabLabel());
                     }
                     order.Add(pc.transform);
                 }
@@ -550,12 +621,13 @@ namespace var_browser
                         // 统一行高（原预制体 80 太高，28 行放不下）、统一宽度（全宽，撑满侧栏）
                         ble.preferredHeight = 48f;
                         ble.minHeight = 48f;
-                        ble.preferredWidth = 450f;
+                        ble.preferredWidth = 550f;
                         ble.flexibleWidth = 1f;
                         ble.minWidth = 120f;
                     }
                     StyleSideButtonText(b, false);
                     BindSideButton(b, row);
+                    UiTheme.StyleLeftButton(b, false, row.Label.StartsWith(">"));
                     order.Add(b.transform);
                 }
             }
@@ -571,14 +643,96 @@ namespace var_browser
             {
                 if (_sidePairContainers[i].gameObject.activeSelf) _sidePairContainers[i].gameObject.SetActive(false);
             }
-            for (int i = 0; i < order.Count; i++) order[i].SetAsLastSibling();
+            ApplySideOrderWithGaps(order);
+        }
+
+        string ActiveSideTabLabel()
+        {
+            if (_sideTab == SideTab.Tags) return "标签";
+            if (_sideTab == SideTab.Path) return "路径";
+            return "作者";
+        }
+
+        // 左侧栏分组间隔：用预分配的 SideGapRow 行（高 7）配合 VerticalLayoutGroup spacing=3，
+        // 组成标题上方 13 / 标题到第一项 13 / 普通按钮之间 3；完全在 RefreshSidePanel 内同步完成，无逐帧修正。
+        void ApplySideOrderWithGaps(List<Transform> order)
+        {
+            if (_sideContainer == null) return;
+            List<Transform> rows = new List<Transform>(order.Count);
+            for (int i = 0; i < order.Count; i++)
+            {
+                Transform tr = order[i];
+                if (tr == null) continue;
+                Text t = tr.GetComponent<Text>();
+                if (t != null && string.IsNullOrEmpty(t.text))
+                {
+                    // 旧的空白 SpacerRow 由统一的分组间隔行替代
+                    if (tr.gameObject.activeSelf) tr.gameObject.SetActive(false);
+                    continue;
+                }
+                rows.Add(tr);
+            }
+            float gapH = Mathf.Max(0f, SkinSidebarHeaderGap - 2f * SkinSidebarSpacing);
+            List<Transform> final = new List<Transform>(rows.Count + 8);
+            int gapIndex = 0;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                bool isHeader = rows[i].GetComponent<Text>() != null;
+                if (isHeader && i > 0 && gapH > 0.01f) final.Add(GetSideGapRow(gapIndex++, gapH));
+                final.Add(rows[i]);
+                if (isHeader && i + 1 < rows.Count && gapH > 0.01f && rows[i + 1].GetComponent<Text>() == null)
+                    final.Add(GetSideGapRow(gapIndex++, gapH));
+            }
+            for (int i = gapIndex; i < _sideGapRows.Count; i++)
+            {
+                RectTransform rt = _sideGapRows[i];
+                if (rt != null && rt.gameObject.activeSelf) rt.gameObject.SetActive(false);
+            }
+            for (int i = 0; i < final.Count; i++) final[i].SetAsLastSibling();
+        }
+
+        Transform GetSideGapRow(int index, float height)
+        {
+            while (_sideGapRows.Count <= index)
+            {
+                GameObject go = new GameObject("SideGapRow" + _sideGapRows.Count, typeof(RectTransform));
+                RectTransform rt = go.GetComponent<RectTransform>();
+                rt.SetParent(_sideContainer, false);
+                rt.localScale = Vector3.one;
+                rt.localRotation = Quaternion.identity;
+                LayoutElement le = go.AddComponent<LayoutElement>();
+                le.preferredWidth = 0f;
+                le.minWidth = 0f;
+                le.flexibleWidth = 1f;
+                le.preferredHeight = height;
+                le.minHeight = height;
+                le.flexibleHeight = 0f;
+                go.SetActive(false);
+                _sideGapRows.Add(rt);
+            }
+            RectTransform gap = _sideGapRows[index];
+            LayoutElement gle = gap.GetComponent<LayoutElement>();
+            if (gle != null)
+            {
+                gle.preferredHeight = height;
+                gle.minHeight = height;
+            }
+            if (!gap.gameObject.activeSelf) gap.gameObject.SetActive(true);
+            return gap.transform;
         }
 
         // 当前生效的筛选条件：常驻显示在页签下方（切换页签、翻页都看得到），点一下“×”清除该项。
         void AddActiveFilterRows(List<SideRow> pinned)
         {
             if (inGame) return;
-            if (_creatorFilter != "All" && !string.IsNullOrEmpty(_creatorFilter))
+            List<string> native = SelectedNativeTagNames();
+            bool hasCreator = _creatorFilter != "All" && !string.IsNullOrEmpty(_creatorFilter);
+            bool hasPath = _pathFilter != null;
+            bool hasUserTag = _userTagFilter.Count > 0 || _userTagUntagged;
+            if (!hasCreator && !hasPath && !hasUserTag && native.Count == 0) return;
+            // 0.20.1（mockup 骨架）：生效的筛选条件集中放在「当前筛选」小标题下面
+            pinned.Add(HeaderRow("当前筛选"));
+            if (hasCreator)
             {
                 string creator = CreatorNameFromFilter(_creatorFilter);
                 pinned.Add(ButtonRow("作者：" + creator + "  ×", delegate
@@ -589,7 +743,7 @@ namespace var_browser
                     RefreshSidePanel();
                 }));
             }
-            if (_pathFilter != null)
+            if (hasPath)
             {
                 string title = _pathFilter.Length == 0 ? "(根目录)" : _pathFilter;
                 pinned.Add(ButtonRow("路径：" + title + "  ×", delegate
@@ -624,7 +778,6 @@ namespace var_browser
                     RefreshSidePanel();
                 }));
             }
-            List<string> native = SelectedNativeTagNames();
             // 原生标签逐个常驻、逐个删除（之前是合并成一行「原生标签：a, b ×」，点一下全清）
             for (int i = 0; i < native.Count; i++)
             {
@@ -731,14 +884,17 @@ namespace var_browser
         void AddTabRow(List<SideRow> rows, string label, SideTab tab)
         {
             SideTab t = tab;
-            string text = (_sideTab == tab ? "> " : "") + label;
-            // 左侧所有按钮长度统一：页签和 全部 / 条件行 / 列表行一样撑满侧栏宽度（不再单独用 200 宽的窄按钮）
-            rows.Add(ButtonRow(text, delegate
+            // 选中态由 ApplySideOrderWithGaps 之后的主题样式表示，文字不再带 "> " 前缀
+            string text = label;
+            // 0.20.1: 页签走两列 Half 行（横向并排）
+            SideRow row = ButtonRow(text, delegate
             {
                 _sideTab = t;
                 _sidePage = 0;
                 RefreshSidePanel();
-            }));
+            });
+            row.Half = true;
+            rows.Add(row);
         }
 
         List<SideRow> BuildAuthorRows(List<SideRow> pinned)
@@ -762,9 +918,9 @@ namespace var_browser
                     ResetDisplayedPage();
                     RefreshSidePanel();
                 });
-                // “全部”固定到常驻区，不随作者列表翻页消失
-                if (isAll) pinned.Add(row);
-                else rows.Add(row);
+                // 0.20.1（mockup 骨架）：「全部」作为作者列表第一行（choices[0] 恒为 All），
+                // 这样它会出现在「作者」小标题正下方，而不是跑到「预设」下面
+                rows.Add(row);
             }
             return rows;
         }
@@ -1116,6 +1272,8 @@ namespace var_browser
         // 重建 cachedFiles 后调用：算 path / 用户标签 / 原生标签计数（当前类别）。
         void RebuildSidebarData()
         {
+            // 0.20: 列表重建后旧的依赖预览结果作废（面板显隐由「确认加载?」状态控制，这里不主动隐藏）
+            _depCache.Clear();
             _sideTotal = cachedFiles != null ? cachedFiles.Count : 0;
             _pathSubtreeCounts.Clear();
             _knownPackageFolders.Clear();
@@ -1387,6 +1545,12 @@ namespace var_browser
         public void OpenTagEditorForPath(string fullPath)
         {
             if (cachedFiles == null || string.IsNullOrEmpty(fullPath)) return;
+            // 0.20: 标签编辑条与预设管理条共用同一个底部编辑条容器，打开标签编辑时先关掉预设条
+            if (_presetBarOpen)
+            {
+                _presetBarOpen = false;
+                _presetDraft = "";
+            }
             for (int i = 0; i < cachedFiles.Count; i++)
             {
                 FileAndDirInfo info = cachedFiles[i];
@@ -1416,6 +1580,10 @@ namespace var_browser
         void CloseTagEditor()
         {
             _tagEditorOpen = false;
+            // 0.20: 预设管理条也一并收起
+            _presetBarOpen = false;
+            _presetDraft = "";
+            _presetBarPage = 0;
             _tagEditorGroup = null;
             _tagEditorTitle = "";
             _tagEditorDraft = "";
@@ -1550,7 +1718,7 @@ namespace var_browser
         }
 
         // 克隆原生重命名输入框（RenameCanvas/RenameField）来当「新标签」输入框。
-        InputField CreateTagEditorInput(Transform parent, float x, float y, float w, float h)
+        InputField CreateTagEditorInput(Transform parent, float x, float y, float w, float h, string placeholderText, string initialText, Action<string> onChanged, Action onSubmit)
         {
             if (window == null) return null;
             Transform renameField = window.transform.Find("RenameCanvas/RenameField");
@@ -1603,7 +1771,7 @@ namespace var_browser
                     t.horizontalOverflow = HorizontalWrapMode.Overflow;
                     t.verticalOverflow = VerticalWrapMode.Overflow;
                     t.color = new Color(0.38f, 0.38f, 0.38f, 1f);
-                    t.text = "输入新标签…";
+                    t.text = placeholderText ?? "输入新标签…";
                 }
             }
             Transform tx = go.transform.Find("Text");
@@ -1638,14 +1806,14 @@ namespace var_browser
                 input.lineType = InputField.LineType.SingleLine;
                 input.onValueChanged.RemoveAllListeners();
                 input.onEndEdit.RemoveAllListeners();
-                input.text = _tagEditorDraft ?? "";
-                input.onValueChanged.AddListener(delegate(string s) { _tagEditorDraft = s; });
-                // 便捷：在输入框里按回车直接添加（点「添加」按钮照旧）。只有回车才触发，鼠标点到别处失焦不算。
+                input.text = initialText ?? "";
+                input.onValueChanged.AddListener(delegate(string s) { if (onChanged != null) onChanged(s); });
+                // 便捷：在输入框里按回车直接提交（点按钮照旧）。只有回车才触发，鼠标点到别处失焦不算。
                 input.onEndEdit.AddListener(delegate(string s)
                 {
                     if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
                     {
-                        OnTagEditorAddClicked();
+                        if (onSubmit != null) onSubmit();
                     }
                 });
             }
@@ -1655,7 +1823,7 @@ namespace var_browser
         // 重建底部编辑条里的内容（标题 / 已打标签 / 已有标签 / 分页 / 输入框 / 添加 / 关闭）。
         void RefreshTagEditorBar()
         {
-            if (!_tagEditorOpen)
+            if (!_tagEditorOpen && !_presetBarOpen)
             {
                 if (_tagEditorBar != null) _tagEditorBar.gameObject.SetActive(false);
                 return;
@@ -1671,6 +1839,12 @@ namespace var_browser
             }
             _tagEditorInput = null;
             _tagEditorBar.gameObject.SetActive(true);
+            // 0.20: 预设管理条与标签编辑条共用这个容器
+            if (_presetBarOpen)
+            {
+                BuildPresetBar(bar);
+                return;
+            }
 
             const float pad = 14f, row1Y = 12f, row2Y = 72f, rowH = 44f, gap = 8f, tagBtnW = 172f, pageBtnW = 40f, actionW = 122f;
             float W = TagEditorBarWidth;
@@ -1760,7 +1934,8 @@ namespace var_browser
                 if (prev != null) prev.interactable = _tagEditorAvailPage > 0;
                 if (next != null) next.interactable = _tagEditorAvailPage < availPages - 1;
             }
-            _tagEditorInput = CreateTagEditorInput(bar, inputX, row2Y, inputW, rowH);
+            _tagEditorInput = CreateTagEditorInput(bar, inputX, row2Y, inputW, rowH, "输入新标签…", _tagEditorDraft ?? "",
+                delegate(string s) { _tagEditorDraft = s; }, OnTagEditorAddClicked);
             CreateTagEditorButton(bar, "TagEditorAdd", "添加", actionX, row2Y, actionW, rowH, OnTagEditorAddClicked);
         }
     }

@@ -975,8 +975,218 @@ namespace var_browser
 					}
 				}
 			}
-			LogUtil.Log("GetMissingDependenciesNames " + hashSet.Count);
-			return hashSet.ToList();
+		LogUtil.Log("GetMissingDependenciesNames " + hashSet.Count);
+		return hashSet.ToList();
+	}
+
+		// ====================== 0.20: 清理 / 卸载预演（主窗口确认用，只读） ======================
+
+		/// <summary>快照当前已注册的包（用于缓存体检等只读统计）。</summary>
+		public static List<VarPackage> SnapshotPackages()
+		{
+			List<VarPackage> list = new List<VarPackage>();
+			try
+			{
+				lock (IndexLock)
+				{
+					if (packagesByUid != null)
+					{
+						foreach (var kv in packagesByUid)
+						{
+							if (kv.Value != null) list.Add(kv.Value);
+						}
+					}
+				}
+			}
+			catch
+			{
+			}
+			return list;
+		}
+
+		/// <summary>
+		/// 清理旧版本预演：与 Refresh(removeOldVersion=true) 使用同一判断——版本不是该组最新、且没有被其它包引用。
+		/// keptReferenced = 因为是旧版本但被引用而保留的数量。
+		/// </summary>
+		public static List<VarPackage> GetOldVersionCleanupPreview(out int keptReferenced)
+		{
+			keptReferenced = 0;
+			List<VarPackage> list = new List<VarPackage>();
+			try
+			{
+				HashSet<string> referenced = GetReferencedPackage();
+				lock (IndexLock)
+				{
+					if (packageGroups != null)
+					{
+						foreach (var kv in packageGroups)
+						{
+							VarPackageGroup group = kv.Value;
+							if (group == null || group.Packages == null) continue;
+							for (int i = 0; i < group.Packages.Count; i++)
+							{
+								VarPackage p = group.Packages[i];
+								if (p == null) continue;
+								if (p.Version != group.NewestVersion)
+								{
+									if (!referenced.Contains(p.Uid)) list.Add(p);
+									else keptReferenced++;
+								}
+							}
+						}
+					}
+				}
+			}
+			catch (Exception ex)
+			{
+				LogUtil.LogWarning("[var browser] old version preview failed: " + ex.Message);
+			}
+			return list;
+		}
+
+		public sealed class CleanInvalidPreview
+		{
+			public int InvalidNameCount;
+			public long InvalidNameBytes;
+			public int DuplicateGroups;
+			public int DuplicateExcessCount;
+			public long DuplicateExcessBytes;
+		}
+
+		/// <summary>
+		/// 清理无效包预演：扫描 AllPackages / AddonPackages 下的 *.var，统计
+		/// 1) 文件名不符合 &lt;creator&gt;.&lt;name&gt;.&lt;version&gt;.var（会被移到 InvalidPackages/InvalidName）；
+		/// 2) 同一 uid 多份（多出来的会被移到 InvalidPackages/Duplicated，保留优先级最高的一份）。
+		/// 只是估算，不动任何文件；真正执行仍走 Refresh(clean=true) 的既有流程。
+		/// </summary>
+		public static CleanInvalidPreview GetCleanInvalidPreview()
+		{
+			CleanInvalidPreview r = new CleanInvalidPreview();
+			try
+			{
+				List<string> files = new List<string>();
+				foreach (string f in Directory.GetFiles("AllPackages", "*.var", SearchOption.AllDirectories))
+				{
+					files.Add(f.Replace('\\', '/'));
+				}
+				foreach (string f in Directory.GetFiles("AddonPackages", "*.var", SearchOption.AllDirectories))
+				{
+					files.Add(f.Replace('\\', '/'));
+				}
+				Dictionary<string, List<string>> byUid = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+				for (int i = 0; i < files.Count; i++)
+				{
+					string p = files[i];
+					string uid = packagePathToUid(p).Trim();
+					string[] parts = uid.Split('.');
+					bool valid = parts.Length == 3;
+					int ver;
+					if (valid && !int.TryParse(parts[2], out ver)) valid = false;
+					if (!valid)
+					{
+						long len = 0;
+						try { len = new FileInfo(p).Length; } catch { }
+						r.InvalidNameCount++;
+						r.InvalidNameBytes += len;
+						continue;
+					}
+					List<string> l;
+					if (!byUid.TryGetValue(uid, out l))
+					{
+						l = new List<string>();
+						byUid[uid] = l;
+					}
+					l.Add(p);
+				}
+				foreach (var kv in byUid)
+				{
+					List<string> l = kv.Value;
+					if (l.Count <= 1) continue;
+					r.DuplicateGroups++;
+					// 与扫描时一致：保留优先级最高（AutoInstall > AddonPackages > 分类 > mtime 新）的一份
+					int keep = 0;
+					int bestScore = DuplicatePackagePriority(l[0], kv.Key);
+					long bestTime = 0;
+					try { bestTime = File.GetLastWriteTimeUtc(l[0]).Ticks; } catch { }
+					for (int i = 1; i < l.Count; i++)
+					{
+						int s = DuplicatePackagePriority(l[i], kv.Key);
+						long t = 0;
+						try { t = File.GetLastWriteTimeUtc(l[i]).Ticks; } catch { }
+						if (s > bestScore || (s == bestScore && t > bestTime))
+						{
+							keep = i;
+							bestScore = s;
+							bestTime = t;
+						}
+					}
+					for (int i = 0; i < l.Count; i++)
+					{
+						if (i == keep) continue;
+						long len = 0;
+						try { len = new FileInfo(l[i]).Length; } catch { }
+						r.DuplicateExcessCount++;
+						r.DuplicateExcessBytes += len;
+					}
+				}
+			}
+			catch (Exception ex)
+			{
+				LogUtil.LogWarning("[var browser] clean invalid preview failed: " + ex.Message);
+			}
+			return r;
+		}
+
+		/// <summary>
+		/// 全部卸载预演：与 UninstallAllRoutine 一致——AddonPackages 下除 AutoInstall 以外的 *.var
+		/// 会被移回 AllPackages（目标已存在同名文件的跳过）。返回待移动的相对路径列表。
+		/// </summary>
+		public static List<string> GetUninstallAllPreview(out int keptAuto)
+		{
+			keptAuto = 0;
+			List<string> files = new List<string>();
+			try
+			{
+				HashSet<string> auto = FileEntry.AutoInstallLookup != null
+					? new HashSet<string>(FileEntry.AutoInstallLookup)
+					: new HashSet<string>();
+				string[] paths = Directory.GetFiles("AddonPackages", "*.var", SearchOption.AllDirectories);
+				for (int i = 0; i < paths.Length; i++)
+				{
+					string item = paths[i];
+					string name = Path.GetFileNameWithoutExtension(item);
+					if (auto.Contains(name)) { keptAuto++; continue; }
+					string targetPath = "AllPackages" + item.Substring("AddonPackages".Length);
+					if (File.Exists(targetPath)) continue;
+					files.Add(item);
+				}
+			}
+			catch (Exception ex)
+			{
+				LogUtil.LogWarning("[var browser] uninstall all preview failed: " + ex.Message);
+			}
+			return files;
+		}
+
+		/// <summary>包文件字节数（取包索引里的 PackageSize；拿不到就查磁盘，失败返回 0）。</summary>
+		public static long PackageFileBytes(VarPackage pkg)
+		{
+			if (pkg == null) return 0;
+			try
+			{
+				if (pkg.Size > 0) return pkg.Size;
+			}
+			catch
+			{
+			}
+			try
+			{
+				return new FileInfo(pkg.Path).Length;
+			}
+			catch
+			{
+				return 0;
+			}
 		}
 
 

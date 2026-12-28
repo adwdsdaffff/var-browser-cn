@@ -7,6 +7,134 @@
 对外发布版本为 **0.16**，一次性包含下面三节的全部改动；`0.15.1 / 0.15.2 / 0.15.3` 是 0.16 的
 内部迭代编号，保留下来便于按批次回溯问题。
 
+## 0.20（发布版：暖白皮肤 + 完整布局 + 依赖预览/卡片体验修复）
+
+发布版本定为 0.20。把 0.20.1 开发期的布局、皮肤与修复全部并入插件源码，移除外部热加载脚本与
+layout.cfg 配置机制；不再依赖 `_review\hot\HotLayout.cs`，性能与运行逻辑按发布版整理。
+0.20.0 的缓存体检 / 清理预演 / 操作记录 / 依赖预览 / 筛选预设 / 启动清理审计日志，以及 0.19 功能全部保留。
+
+### 皮肤与布局（原生 C#，`UiTheme` + `FileBrowser_Theme`）
+- `UiTheme`：统一圆角半径 20 的暖白主题；主窗口/卡片区/左栏/右栏/依赖预览/按钮/卡片/开关全部走
+  缓存 9-slice Sprite，不在每帧生成。
+- 主窗口 2700 宽（原 2450 加宽 250，居中左移 210）；顶栏加高，搜索框 520，过滤开关胶囊、
+  排序/右上角 × 关闭按钮重排。
+- 左栏 420 宽并在左区域居中；作者/标签/路径 分段页签（浅灰轨道 + 选中白色圆角块），
+  普通按钮白底圆角、选中行浅蓝底蓝字；分组间隔 13、按钮间隔 3 用预分配 SideGapRow 原生排版，
+  不再有逐帧修正或切换页签跳动。
+- 三条分割线（顶栏下/底栏上/左栏与内容区之间）暖灰细线；右栏新增深色圆角面板，导航按钮白色圆角，
+  当前页面对应按钮蓝底白字；依赖预览白色圆角，状态胶囊「缺/需装/已装」恢复显示并统一圆角。
+- 卡片默认 370×420，间距横向 25 / 纵向 15，自适应列数并居中（默认宽度下 5 列）；
+  新增右上角「卡片大小」按钮，76%/86%/100%/114% 四档循环（只本次运行生效）。
+- 标题颜色改深色；「N 项」跟随标题实际宽度自动右移，修复自定义场景等长标题重叠。
+
+### 功能与修复
+- 场景卡片两次点击确认加载并显示依赖预览；其他分类卡片点击安装并选中，已安装青蓝/自动安装/收藏
+  状态色保留（皮肤只换卡片外框，不覆盖状态色）。
+- 依赖预览字体整体放大（标题 28、场景名 24、摘要 19、依赖条目 21、胶囊 18、提示 18）；
+  首次懒创建时直接使用 340×660 与右栏下的正确位置，修复有概率变成 200 宽窄条、文字截断的问题。
+- 顶栏过滤开关选中/未选颜色同步；右栏 13 个入口按当前标题高亮；快捷键 Ctrl+Shift+1/2 打开
+  自定义/分类场景、Ctrl+Shift+V 显示/隐藏保持不变。
+- 卡片右键直接打开右上角齿轮的 OptionsPanel（与点击齿轮一致：编辑标签/后台安装/卸载/收藏/自动安装/隐藏）；「编辑标签」在面板左侧、自动安装开关上方；「编辑标签」与「后台安装」各占 160 宽不重叠，「添加到收藏」缩小字号自适应不截断。
+- 移除 `VamHookPlugin_HotReload` 的运行调用与编译引用；发布 DLL 不含热加载宿主、不读写
+  `_review\hot` 下任何文件，也不写运行日志文件；启动/交互路径无新增每帧扫描。
+
+### 构建
+- 版本号：`BepInPlugin` 0.20；AssemblyFileVersion 0.20.0.0；AssemblyInformationalVersion 0.20。
+- 发布 DLL：377,344 字节，md5 `40f881567bee6a506e5fef9490f9b88b`；发布包目录 `var browser\v0.20`。
+
+## 0.20.1（布局改版：原生 Unity 灰 + 主窗口分段 / 工具分组 / FileBrowser 顶栏·底栏·卡片角标）
+
+只改界面布局与显隐，不改包 / 缓存 / 标签 / 预设数据与任何业务逻辑。样式保持 0.20.0 的 Unity 原生灰
+（不引入圆角白卡、透明度、描边或蓝色标题；0.20.1 早期试做的 SwiftUI 皮肤已全部撤掉）。
+0.20.0 的缓存体检 / 清理预演 / 操作记录 / 依赖预览 / 筛选预设 / 启动清理审计日志全部保留。
+
+### 主窗口（`VamHookPlugin_MainWindow.cs`，IMGUI，Unity 默认皮肤）
+- 标题行 `var browser` + 右侧 `− 1.0x +` 缩放；状态 `● 19/19` 单独一行放在标题下面（不再与缩放按钮挤一行）。
+- 两页签「浏览 | 工具」（当前页签用 `GUI.backgroundColor` 浅蓝标出；切换时 `RequestToolWindowAutoFit()` 按内容重排窗口）：
+  - 浏览：自定义（场景 / 已存人物 / 人物预设）→ 分类（场景 / 服装 / 头发 / 姿势）→ 预设（人物 / 服装 / 头发 / 其他）→
+    杂项（资源包 / 全部）；分组标题 + 两列默认按钮；底部一行快捷键提示。
+  - 工具：常规（刷新 / 清理内存 / 缩小纹理尺寸开关）→ 检查与记录（缓存体检 / 操作记录）→
+    危险操作（清理无效包 / 清理旧版本 / 全部卸载，红字 +「只移动到 InvalidPackages，不删除文件」说明）→ 工具面板 → Hub 浏览。
+- 迷你模式（同旧版两个场景按钮）、缩放、拖动、位置记忆不变；拖动区仍为顶部标题栏。
+
+### 工具面板（`VamHookPlugin_Tools.cs` 绘制段，默认皮肤）
+- 缓存体检 / 操作记录 / 确认框改回默认的 box / button / Toggle / ScrollView 绘制；`m_ToolMessage` 换行 Label；
+  原有的体检 / 预演 / 确认 / 审计逻辑、字段与回调未动。
+
+### 依赖预览面板（`FileBrowser_DependencyPreview.cs`，风格回到 0.20.0）
+- 位置 / 尺寸 / 行为不变：200×660，右侧「全部」正下方（anchor(1,1)、pivot(0,1)、pos(0,-860)）；首点出现、常驻 5 秒、hover 保持、
+  点行去 Hub 只搜包名（`DependencySearchKeyword` 去作者名）。
+- 外观：平铺浅灰 `#EFEFF0`、标题「依赖预览」、摘要「依赖 N · 缺 K · 需装 J」、提示行「红=缺失 橙=需装 点条目→Hub搜」；
+  行仍是纯文字（缺失红色无前缀 / 需装橙色 `↓ 包名` / 已装黑色 `√ 包名`），hover 灰底；早期版本的胶囊 / 圆点图标已隐藏。
+
+### FileBrowser 布局（P2/P3，`FileBrowser_Layout.cs` 新增 + `FileButton.cs`，保持原生灰、不换贴图）
+- 左侧栏：「作者 / 标签 / 路径」三个页签改横排（作者｜标签 一行、路径 半宽一行）。
+- 顶栏排序：隐藏原生 `Sort By` 标签、按钮铺满整个 `UIPopup` → 一个整宽的原生下拉；
+  下拉显示值中文化：从新到旧 / 从旧到新 / 名称 A→Z / 名称 Z→A / 按包：从新到旧 / 按包：从旧到新
+  （只改 `setDisplayPopupValue` 的显示文字，底层 `popupValues` 枚举名与 `SetSortBy` 解析不变）。
+- 顶栏过滤：仅自动安装 / 仅已安装 / 仅收藏 三个开关保持一行（原样，未动）。
+- 底栏：新增「…」按钮（克隆原生取消按钮，原生灰底）；「限制」滑块整块（`Limit` 标签改为「限制」）默认收起，
+  点「…」在 ShowingGroup 左侧展开 / 收起（固定在 300×50，关闭浏览器自动收起）。
+  分页区去掉「跳到第一页」，只保留 计数 + 上一页 / 下一页；ShowingGroup 左移 70px 给「…」让位。
+- 卡片角标：后台安装 / 卸载 / 收藏 / 自动安装 / 隐藏默认隐藏，鼠标悬停在卡片上时才显示（离开即隐藏）。
+  `FileButton.Set()` / `RefreshInstallStatus()` / `RefreshUninstallButton()` 里原来的 `SetActive` 改为维护「允许显示」标记，
+  真正显隐为「允许 && 鼠标在卡片上」；`OnEnable` 按鼠标坐标自检，避免列表刷新 / 池化复用（先 SetActive(false) 再 SetActive(true)）
+  导致 EventSystem 不补发 OnPointerEnter 时角标不出现。
+
+### mockup 骨架布局（2026-12-27，热重载 + 实机截图调数值后并入源码）
+- 顶栏重排：搜索框挪到左上（anchor/pivot 左上，pos(15,-10)，宽 350→560），`SearchCancelButton` 跟到 (570,-17)；
+  过滤开关中心 x=720/990/1260（各 260×50，锚左上）；`StatusText`（注意这个 fork 里 `statusField` 字段没被 InitUI 赋值，按节点 `MainPanel/StatusText` 找）改为 offsetMin(1400,-60)/offsetMax(-430,-10)；
+  `SortByPopup` 锚右上 (-254,-5)；右上角新增 `TopCloseButton`（克隆原生取消按钮 64×50 pos(-10,-8)，文字「×」，点击 `cancelButton.onClick.Invoke()`）。
+- 内容区：原生 `Title` 挪到 (610,-74)；新增右上灰字 `HeaderSortInfo`（`排序：<中文排序名> · <showingCountText>`）和标题右的灰字 `HeaderCountBadge`（`N 项`），在 `SyncDisplayed` / `SetSortBy` 时更新；
+  `FilePanel` offsetMin=(595,80)、offsetMax=(-15,-130)；整个 FileBrowserWorld 根 RectTransform 左移 **110 单位**（实测居中，左右留白约 225/240 px）。
+- 卡片：尺寸 / 间距仍原生 370×420、5（不拉伸）；`UpdateAdaptiveColumnCount()` 在 SyncDisplayed 开头按 `fileContent.rect.width` 算 `columnCount`（实测 1740 → 4 列），并把余量 `m_GridOffsetX=(width-used)/2` 加到每张卡的 x 上（网格居中）。`SyncDisplayed` 里 `anchoredPosition.x = m_GridOffsetX + num4*vector.x`。
+- 左侧栏：`CreateUIContainer(15,-70,560,1540)`（原 -420,-10,420,1560）；行宽 preferredWidth 450→550（3 处）；
+  `SideRow` 加 `Third`，三个页签合成三列一行；预设分组改成 footer 放到作者列表后（`预设 · N`），`maxContent` 扣掉 footer，`display.AddRange(footer)`；
+  `BuildAuthorRows` 的「全部」不再塞 pinned 而是当内容第一行；`AddActiveFilterRows` 有筛选时先加 `当前筛选` 标题。
+- 卡片齿轮：`FileButton.InitUI` 里 `transform.Find("OptionsButton")` 取到齿轮，挪到卡片右上角（anchor(1,1)/pivot .5/pos(-35,-35)），`m_AllowOptions=true` 纳入 `RefreshBadgeVisibility` → 仅 `m_PointerInside` 时显示（默认隐藏）。OptionsPanel 内选项继续 hover 门控。
+- 开发用热重载宿主（`src/VamHookPlugin_HotReload.cs`，`Update` 里调用）：监听 `_review\hot\HotLayout.cs`，保存后编译并 `Assembly.Load(byte[])` 调 `HotReload.Hot.Apply(FileBrowser)`；来源 DLL 名必须每次唯一（HotLayout_<ticks>.dll）否则 Mono 返回旧程序集。`_review\hot\hot.rsp` 是它的编译参数。热重载只是开发工具（没有热脚本时不生效）。
+- 调试小坑：`ShowFileBrowser` 在启动瞬间调用会因 m_HubBrowse 未创建而 NullReference，需等 3 秒再调用。
+
+### 清理 / 版本
+- 删除 0.20.1 试用过但已无调用的 SwiftUI 皮肤残留：`VamHookPlugin_UiTheme.cs`、`FileBrowser_Theme.cs`（已从 compile.rsp 移除），
+  以及 `FileButton` 里的 `SwiftOutline` 字段 / 方法（顺带消掉对应的 CS0649 警告）。`UiSprites.cs` 仍被依赖面板使用，保留。
+- 版本号 0.20.1（`BepInPlugin`、AssemblyFileVersion 0.20.1.0、AssemblyInformationalVersion 0.20.1）。
+- 最终 DLL：364,032 字节，md5 `115ee958e51dea874d9a1f3114d19554`。
+
+## 0.20.0（缓存体检 + 清理预演 + 操作记录 / 右下角依赖预览 / 筛选预设）
+
+借鉴 VarFlat 的几处设计（预演/体检/审计、依赖索引、预设），不引入它的去重存储或 WinFsp 驱动；
+全部在现有 C# 插件内实现，不改包格式、不改 VaM 文件。
+
+- **缓存体检**（主窗口「缓存体检」按钮 → `PackageCacheCleaner.BuildAudit`）：
+  - 统计 `Cache/Textures`（缩略图 .vamcache）、`var_browser_cache/ab`（AssetBundle）、`Cache/AllPackagesJSON/v2`（包索引）、`Cache/PackageJSON`（VaM 包缓存）的文件数与大小；
+  - 孤儿判定：缩略图按「文件名去点 | 大小 | ToFileTime」与所有已注册包的缓存条目匹配，匹配不到算孤儿（可能含 VaM 原生缓存，**默认不勾**）；AB 按 `v2_<FNV1a64(uid:/条目|大小|ToFileTimeUtc)>_<大小>.ab`（含 `.latest`）匹配，对不上的可安全清理（默认勾）；包索引按 uid 是否还在注册表判断（默认勾）；
+  - 勾选 →「清理所选（预演）」→ 显示将删除文件数 / 字节 →「确认执行」才删（`DeleteAuditItem`；缩略图连带删 `<file>meta`/`<file>.meta`）；可「重新体检」。只读分析，不打开 zip。
+- **清理前预演 + 确认**（`VamHookPlugin_Tools.cs`）：主窗口「清理无效包 / 清理旧版本 / 全部卸载」改为先算影响面再确认：
+  - 清理无效包（`FileManager.GetCleanInvalidPreview`）：扫 AllPackages+AddonPackages 的命名不合规（不是 `<creator>.<name>.<version>.var`）与重复 uid 多余份（保留优先级最高的一份，同扫描规则）；提示损坏包扫描时另算；
+  - 清理旧版本（`FileManager.GetOldVersionCleanupPreview`）：同 `Refresh(removeOldVersion=true)` 判断（旧版本且未被引用），并给出「被引用而保留」的数量；
+  - 全部卸载（`FileManager.GetUninstallAllPreview`）：AddonPackages 下除 AutoInstall 外、目标不存在的包；
+  - 三个操作仍然只是移动到 InvalidPackages / InvalidPackages/OldVersion / AllPackages，不删除；确认后调用原来的 `RemoveInvalidVars` / `RemoveOldVersion` / `UninstallAll`。
+- **操作记录 / 审计日志**（`src/hook/AuditLog.cs`）：`Custom/PluginData/sfishere/var_browser_audit.log`（TSV：时间、动作、数量、字节、说明；>256KB 自动裁掉一半旧记录）；主窗口「操作记录」看最近 20 条；记录：安装/卸载（FileButton）、清理无效包、清理旧版本、全部卸载、缓存清理。
+  - **启动时自动清理（22:57 加）**：`VamHookPlugin.Start()` 调 `AuditLog.PruneOnStartup()` —— 每次 VaM 启动时把审计日志**只保留最近 7 天、且最多 200 条**（`StartupKeepDays=7`、`StartupKeepLines=200`）；有删旧时补记一条「清理日志」记录（数量=删了几条）并写一行普通日志；文件不存在/没旧记录则什么都不做；失败只警告不影响启动。只清 `var_browser_audit.log`，不动 VaM / BepInEx 日志。
+- **依赖预览面板（右侧栏按钮列的下方）**（`FileBrowser_DependencyPreview.cs`）：
+  - **出现/消失**：第一次点击场景时显示；**不再跟「确认加载?」同步消失**（确认态仍是自己的 3 秒超时）——改为**点击后常驻 5 秒**（`DepPanelAutoHide`：`CancelInvoke/Invoke("DepPanelAutoHide", 5f)`）；鼠标在面板上（`DependencyPanelHover`：面板根与每一行都挂 Enter/Exit）时刷新这 5 秒、面板不消失；鼠标移开后 5 秒消失。点击依赖行 / 关闭文件浏览器立即收起；换一个场景再点会切换内容并重置 5 秒。
+  - **位置**：右侧栏按钮列是挂在窗口右边界之外的 200 宽列（`CreateRightUIElement`：anchor(1,1)、pivot(0,1)、anchoredPosition(0,yOffset)）。面板用同样的 anchor(1,1)/pivot(0,1)、`anchoredPosition=(0,-860)`、200×660 → 正好在「全部」按钮（y=-800..-850）正下方那一列，不再往左压场景网格（之前用 pivot(1,1) 挂在窗口右边界内侧，所以「只是变窄、没往右移」——已改）。
+  - **内容**：小标题 `依赖预览`（15 号灰字）→ 场景名单独一行（17 号粗体，截到 9 字）→ 摘要 `依赖 N · 缺 K · 需装 J`（14 号）→ 提示 `红=缺失 橙=需装 点条目→Hub搜`（12 号灰，bestFit 9..12）→ 下面是一个 `ScrollRect`（Viewport 用 `RectMask2D` 裁剪，Content 用 `VerticalLayoutGroup` + `ContentSizeFitter`，鼠标滚轮/拖动可滚动）**纵向列出全部依赖**（不再截断「等 N 个」）：缺失在前（**红色，仅包名——22:51 起去掉 `× ` 前缀**，长包名不再把 × 挤到单独一行）、需安装其次（橙色 `↓ 包名`）、已安装最后（黑色 `√ 包名`）；行用 `UIDynamicButton` 预制体（复用池 `_depRowButtons`，宽 184、高 40、字号 16 自动缩小到 9、左对齐、可换行）。只有 1 个可选依赖时也可滚动；读不到/无依赖时显示空提示。
+  - **点击行**：`OnDependencyRowClicked(keyword)` → `EndSceneLoadConfirm` + `Hide()` 关文件浏览器 → `VamHookPlugin.singleton.OpenHubBrowse()` → `hub.CreatorFilterOnly = "All"`（内部 ResetFilters，payType/category/creator/tags/hosted 归 All）→ `hub.SearchFilter = keyword` → `hub.RefreshResources()`。keyword = **只搜包名**：`Creator.Name.Version` 先去掉版本号/latest/minNNN、再去掉作者名（第一个 `.` 前）→ `Name`（`DependencySearchKeyword`，22:51 改）。
+  - 数据：读场景文本（inGame `File.ReadAllText`，否则 `FileManager.OpenStream`）→ `VarNameParser.Parse` 直接引用 → `GetPackage` 解析（具体版本失败回退 `.latest`）→ 并入每包 `RecursivePackageDependencies` → 得到 缺失列表 + 已解析闭包；按 fullPath 缓存 `_depCache`（`RebuildSidebarData` / `PrepareSidebarForShow` / `Hide` 时清空）。
+  - 原来的悬停触发（`OnFilePointerEnter/Exit`）已移除；包条目的依赖/反向引用预览不再显示（只保留场景首次点击的依赖面板）。
+- **筛选预设**（`FileBrowser_Presets.cs` + 侧栏「预设」分组）：`FilterPresetStore` 存 `Custom/PluginData/sfishere/FilterPresets.tsv`（TSV，列表字段用 0x1F 分隔，写临时文件 + `.bak`）；预设 = `作者 + 路径(null/具体) + 用户标签 + 未打标签 + 匹配方式(any) + 原生/未知标签 + 搜索词`。
+  - 侧栏「预设」标题 + 最多 3 个预设按钮（点击 `ApplyPreset`，当前命中带 `> `）+ `保存当前筛选…` / `预设管理（保存 / 删除）…`（`OpenPresetBar`）；
+  - 底部编辑条复用 `_tagEditorBar` 容器（`RefreshTagEditorBar` 里 `_presetBarOpen` 时走 `BuildPresetBar`）：列出预设 `name ×` 点击删除（可翻页）、输入名称「保存」（同名覆盖）或回车提交；`CreateTagEditorInput` 参数化（placeholder/初值/onChanged/onSubmit）；
+  - `ApplyPreset` 后调用 `RebuildSidebarData()`（按当前类别校验 `_pathFilter` 并刷新计数）→ `ResetDisplayedPage()` → `RefreshSidePanel()`。
+- 版本号 0.20.0（`BepInPlugin`、AssemblyFileVersion/AssemblyInformationalVersion）。
+- 修复：点「缓存体检」后主窗口变长，关闭体检/操作记录/确认框后窗口不会自动缩回原尺寸。
+  原因：`GUILayout.Window` 只会随内容自动变大，不会自动变小。新增 `m_WindowResizePending`（`RequestToolWindowAutoFit()`），
+  在展开/收起体检或操作记录、预演确认/取消、重新体检、关闭面板等状态变化时置位；`OnGUI` 在调用 `GUILayout.Window` 前
+  把 `m_Rect.width/height` 重置为最小值（140×40），让这一帧按当前内容重新量一次，窗口即缩回正常大小。
+  关闭「缓存体检」「操作记录」时同时清掉 `m_ToolMessage`，避免残留的一行提示继续把窗口撑宽。
+
 ## 0.19.0（左侧统一侧栏：Author / Tags / Path + 用户标签 + 通用搜索）
 
 - 左侧原来的 Creator 下拉、服装/头发标签面板合并为一个统一的侧栏：顶部 `Author` / `Tags` / `Path` 三个页签（本地 Custom Scene 模式只显示 `Tags`）。

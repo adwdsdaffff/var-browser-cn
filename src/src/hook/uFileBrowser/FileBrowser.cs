@@ -96,6 +96,8 @@ namespace var_browser
 			this.folderIcon = ui.folderIcon;
 			this.defaultIcon = ui.defaultIcon;
 
+			// 0.20.1 P2/P3 剩余布局：排序下拉 / 底栏「限制」收进「…」/ ShowingGroup 简化
+			ApplyLayoutChrome();
         }
 
 		public class FileAndDirInfo
@@ -806,6 +808,8 @@ namespace var_browser
 				{
 					//UserPreferences.singleton.fileBrowserSortBy = fileBrowserSortBy;
 				}
+				// 0.20.1: 内容区右上角的「排序：…」跟着更新
+				UpdateHeaderInfoText();
 			}
 			catch (ArgumentException)
 			{
@@ -871,17 +875,20 @@ namespace var_browser
 			showHidden = b;
 		}
 
-		protected void SetOnlyFavorites(bool b)
-		{
-			onlyFavorites = b;
-		}
-		protected void SetOnlyInstalled(bool b)
-		{
-			onlyInstalled = b;
-		}
-		protected void SetOnlyAutoInstall(bool b)
+        protected void SetOnlyFavorites(bool b)
         {
-			onlyAutoInstall = b;
+            onlyFavorites = b;
+            ApplyToggleChrome();
+        }
+        protected void SetOnlyInstalled(bool b)
+        {
+            onlyInstalled = b;
+            ApplyToggleChrome();
+        }
+        protected void SetOnlyAutoInstall(bool b)
+        {
+            onlyAutoInstall = b;
+            ApplyToggleChrome();
         }
 
 		protected void SetOnlyTemplates(bool b)
@@ -1091,6 +1098,7 @@ namespace var_browser
 			{
 				titleText.text = title;
 			}
+			ApplyTitleChrome();
 		}
 
 		protected void ShowInternal(bool changeDirectory = true)
@@ -1181,6 +1189,11 @@ namespace var_browser
 				// 0.19: 关闭浏览器时取消场景「确认加载?」状态（恢复按钮文字和标题）
 				CancelInvoke("ResetSceneLoadConfirm");
 				EndSceneLoadConfirm();
+				// 0.20: 收起右下角依赖预览并清缓存（下次打开重新计算）
+				ClearDependencyPreviewCache();
+				// 0.20.1: 关闭浏览器时把「…」里展开的「限制」收起，下次打开从默认状态开始
+				m_LimitControlsOpen = false;
+				if (m_LimitRoot != null) m_LimitRoot.gameObject.SetActive(false);
 				if ((bool)overlay)
 				{
 					overlay.SetActive(false);
@@ -1814,10 +1827,12 @@ namespace var_browser
 				titleText.resizeTextMinSize = 8;
 				titleText.resizeTextMaxSize = 20;
 			}
-			SetTitle("再次点击确认加载：" + name);
-			LogUtil.LogVerbose("[var browser] scene load confirm: " + fb.fullPath);
-			Invoke("ResetSceneLoadConfirm", 3f);
-			return false;
+		SetTitle("再次点击确认加载：" + name);
+		LogUtil.LogVerbose("[var browser] scene load confirm: " + fb.fullPath);
+		// 0.20: 第一次点击场景 → 右侧栏「全部」按钮下方显示依赖面板（点击后常驻 5 秒；鼠标在面板上则保持，移开后 5 秒消失）
+		ShowDependencyPanelForScene(fb);
+		Invoke("ResetSceneLoadConfirm", 3f);
+		return false;
 		}
 
 		// 恢复确认前的按钮文字与标题栏
@@ -1837,15 +1852,16 @@ namespace var_browser
 					titleText.resizeTextForBestFit = _sceneLoadConfirmBestFitOld;
 					titleText.resizeTextMinSize = _sceneLoadConfirmMinOld;
 					titleText.resizeTextMaxSize = _sceneLoadConfirmMaxOld;
-				}
-				_sceneLoadConfirmTitle = null;
 			}
+			_sceneLoadConfirmTitle = null;
 		}
+	}
 
-		void ResetSceneLoadConfirm()
-		{
-			EndSceneLoadConfirm();
-		}
+	void ResetSceneLoadConfirm()
+	{
+		// 0.20: 依赖面板有自己的 5 秒常驻计时（DepPanelAutoHide），这里只负责退出「确认加载?」
+		EndSceneLoadConfirm();
+	}
 
 		// 按钮被重新绑定/复用到别的条目时，如果正等着确认就取消
 		public void CancelSceneLoadConfirmIf(FileButton fb)
@@ -1865,10 +1881,10 @@ namespace var_browser
 				CancelInvoke("ResetSceneLoadConfirm");
 				if (_sceneLoadConfirmButton != null) _sceneLoadConfirmButton.SetSceneLoadConfirmLabel(false);
 				_sceneLoadConfirmButton = null;
-			}
-			_sceneLoadConfirmTitleSaved = false;
-			_sceneLoadConfirmTitle = null;
 		}
+		_sceneLoadConfirmTitleSaved = false;
+		_sceneLoadConfirmTitle = null;
+	}
 
 		private void SelectFile(FileButton fb)
 		{
@@ -2165,6 +2181,8 @@ namespace var_browser
 			int num2 = 0;
 			int num3 = 0;
 			int num4 = 0;
+			// 0.20.1: 卡片尺寸保持原生，列数按卡片区实际可用宽度自适应；余量平分让网格居中
+			UpdateAdaptiveColumnCount();
 			Vector2 vector = cellSize + cellSpacing;
 			if (!manageContentTransform)
 			{
@@ -2407,12 +2425,13 @@ namespace var_browser
 								rectTransform.anchorMax = new Vector2(0, 1);
 								rectTransform.pivot = new Vector2(0, 1);
 								rectTransform.sizeDelta = new Vector2(370,420);
+								float cardScale = cellSize.x / 370f;
+								rectTransform.localScale = new Vector3(cardScale, cardScale, 1f);
 								rectTransform.localRotation = Quaternion.identity;
-								rectTransform.localScale = Vector3.one;
 
 
 								Vector2 anchoredPosition = default(Vector2);
-								anchoredPosition.x = (float)num4 * vector.x;
+								anchoredPosition.x = m_GridOffsetX + (float)num4 * vector.x;
 								anchoredPosition.y = (float)(-num3) * vector.y;
 								rectTransform.anchoredPosition = anchoredPosition;
 								num4++;
@@ -2449,6 +2468,10 @@ namespace var_browser
 					num6 = num;
 				}
 				showingCountText.text = num5 + "-" + num6 + " / " + num;
+				// 0.20.1: 内容区右上角「排序：…」与标题旁「N 项」
+				m_HeaderCountText = showingCountText.text;
+				m_HeaderTotal = num;
+				UpdateHeaderInfoText();
 			}
 			_totalPages = (num - 1) / _limitXMultiple + 1;
 		}
@@ -3013,9 +3036,10 @@ namespace var_browser
 			});
 
 
-			//left
-			BuildBrowseSidebar();
-		}
+            //left
+            BuildBrowseSidebar();
+            ApplyReleaseStartChrome();
+        }
 		JSONStorableStringChooser unknownClothingTagFilterChooser;
 		JSONStorableStringChooser unknownHairTagFilterChooser;
 		void SyncUnknownClothingFilter(string s)
